@@ -1,0 +1,42 @@
+# Local credentials and key material
+.env
+.env.*
+!.env.example
+/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+
+.venv/
+venv/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Runtime logs
+*.log
+*.log.*
+logs/
+
+# Local databases, backups, and private learner data
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.backup
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+
+/data/*
+!/data/.gitkeep

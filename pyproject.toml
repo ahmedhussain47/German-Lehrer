@@ -1,0 +1,30 @@
+[project]
+name = "deutsch-lehrer"
+version = "0.1.0"
+description = "A personal German B2 learning system."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fsrs>=6.3.4",
+    "openai>=1.0.0,<4",
+    "python-dotenv>=1.2.4",
+    "python-telegram-bot[job-queue]>=22.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+deutsch-lehrer = "deutsch_lehrer.cli:main"
+deutsch-lehrer-bot = "deutsch_lehrer.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
