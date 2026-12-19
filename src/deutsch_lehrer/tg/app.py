@@ -461,7 +461,7 @@ async def _answer_typed(update: Update, context: ContextTypes.DEFAULT_TYPE, exer
         return True
     try:
         async with _typing(context, update.effective_chat.id):
-            outcome = await rt.services.evaluate_sentence(vocab, text)
+            grade, ev, _lines = await rt.services.grade_sentence(exercise_id, vocab, text, today)
     except BudgetExhausted:
         rt.repo.set_state(AWAITING_KEY, f"{exercise_id}|{iso(utcnow())}")
         await _reply(update, context, views.budget_exhausted_text(rt.repo.settings().timezone),
@@ -473,19 +473,15 @@ async def _answer_typed(update: Update, context: ContextTypes.DEFAULT_TYPE, exer
         await _reply(update, context, "🤖 Die KI ist gerade nicht erreichbar. Schick den Satz "
                      "gleich nochmal.", views.back())
         return True
-    ev = outcome.evaluation
-    for m in ev.mistakes:
-        rt.repo.add_mistake(m["category"], m["description"], text)
-    correct = ev.correct and ev.uses_word_correctly
+    if grade is None:
+        return False
+    correct = grade.correct
     feedback_lines = []
     if not ev.correct or ev.corrected.strip() != text.strip():
         feedback_lines.append(f"✏️ <b>Korrektur:</b> {e(ev.corrected)}")
     feedback_lines.append(e(ev.explanation))
     if ev.better_version and ev.better_version.strip() != ev.corrected.strip():
         feedback_lines.append(f"💬 <b>Natürlicher:</b> {e(ev.better_version)}")
-    grade = rt.engine.grade_external(exercise_id, text, correct=correct, score=ev.score,
-                                     feedback="\n".join(feedback_lines), today=today,
-                                     llm_model=outcome.model)
     head = "✅ <b>Sehr gut!</b>" if correct else "🔧 <b>Fast – schau dir die Korrektur an.</b>"
     if grade.duplicate:
         head = "<i>(Schon bewertet.)</i>"

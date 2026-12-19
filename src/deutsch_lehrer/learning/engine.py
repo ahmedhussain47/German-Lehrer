@@ -15,6 +15,7 @@ from __future__ import annotations
 import random
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -36,11 +37,20 @@ STAGE_TYPES = {
     4: ("sentence",),
     5: ("recall", "cloze"),
 }
-TYPED = {"recall", "sentence"}
+TYPED = {"recall", "sentence", "listen_type"}
 # Difficulty level of each exercise type; only exercises at or above a word's stage
 # count towards promoting it (an easy multiple choice cannot unlock active recall).
 TYPE_LEVEL = {"mc_meaning": 1, "mc_reverse": 1, "cloze": 2, "article": 2, "matching": 2,
-              "recall": 3, "sentence": 4}
+              "recall": 3, "sentence": 4,
+              # Mini App types
+              "listen_choice": 1, "wordbank": 2, "pairs": 2, "listen_type": 3}
+TYPED_RECALL = {"recall", "listen_type"}
+
+# XP (shared by bot and Mini App): paid once per graded exercise, in the same transaction.
+XP_CORRECT = 10
+XP_RETRY_CORRECT = 5
+XP_FLASHCARD = 2
+UNDO_WINDOW_SECONDS = 8.0
 MIN_STAGE = {"recall": 3, "sentence": 3}
 
 _CONNECTOR_GROUPS = {
@@ -80,12 +90,25 @@ class Grade:
     stage_after: int = 0
     duplicate: bool = False
     llm_model: str | None = None
+    xp: int = 0
 
 
 def fold(text: str) -> str:
     text = unicodedata.normalize("NFC", text).strip().lower()
     text = re.sub(r"[.!?,;:\"'„“”»«()]", " ", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
+
+
+def expand_umlauts(text: str) -> str:
+    """Fold and spell umlauts out, so 'Gefuehl' and 'Strasse' match 'Gefühl' and 'Straße'."""
+    return fold(text).translate(_UMLAUTS)
+
+
+def tokens_of(sentence: str) -> list[str]:
+    return re.findall(r"[\wäöüÄÖÜß-]+", sentence)
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -121,6 +144,55 @@ def find_form_in_sentence(word: str, sentence: str) -> str | None:
 
 def blank_out(sentence: str, form: str) -> str:
     return re.sub(rf"(?<![\wäöüß]){re.escape(form)}(?![\wäöüß])", "_____", sentence, count=1)
+
+
+def check_typed(answer: str, accepted: list[str], article: str | None) -> dict[str, Any]:
+    """Typed recall: exact, umlaut-spelled-out (ae/oe/ue/ss) or one typo on longer words.
+    A wrong article makes an otherwise right word 'hard' but not correct."""
+    given = fold(answer)
+    words = given.split()
+    article_given = words[0] if words and words[0] in {"der", "die", "das"} else None
+    bare = " ".join(words[1:]) if article_given and len(words) > 1 else given
+    expanded = {expand_umlauts(a) for a in accepted}
+    correct, rating, note = False, "again", ""
+    if given in accepted or bare in accepted:
+        correct, rating = True, "good"
+    elif expand_umlauts(given) in expanded or expand_umlauts(bare) in expanded:
+        correct, rating, note = True, "good", "Richtig (Umlaut ausgeschrieben). "
+    else:
+        best = min((levenshtein(expand_umlauts(bare), a) for a in expanded), default=99)
+        target_len = max((len(a) for a in accepted), default=0)
+        if best == 1 and target_len >= 6:
+            correct, rating, note = True, "hard", "Fast richtig – kleiner Tippfehler. "
+    if correct and article_given and article and article_given != article:
+        correct, rating = False, "hard"
+        note = f"Wort richtig, aber der Artikel ist <b>{article}</b>. "
+    return {"correct": correct, "rating": rating, "note": note}
+
+
+def check_tokens(tiles: list[str], target: list[str]) -> bool:
+    return [expand_umlauts(t) for t in tiles] == [expand_umlauts(t) for t in target]
+
+
+def check_pairs(attempts: list[list[str]], pairs: dict[str, str]) -> tuple[bool, int] | None:
+    """(correct, wrong taps) or None if the attempts are not a valid finished game."""
+    matched: set[str] = set()
+    mistakes = 0
+    for attempt in attempts:
+        if not isinstance(attempt, list) or len(attempt) != 2:
+            return None
+        left, right = attempt
+        if left not in pairs or left in matched:
+            return None
+        if pairs[left] == right:
+            matched.add(left)
+        else:
+            mistakes += 1
+        if mistakes > 20:
+            return None
+    if matched != set(pairs):
+        return None
+    return mistakes <= 1, mistakes
 
 
 class LearningEngine:
@@ -179,6 +251,16 @@ class LearningEngine:
                 return self._store(exercise_type, progress.stage, payload, vocab)
         return None
 
+    def build_type(self, exercise_type: str, vocab: Vocab, *,
+                   partners: list[Vocab] | None = None,
+                   extra: dict[str, Any] | None = None) -> Exercise | None:
+        """A specific exercise on a specific word (no stage gating: the caller decides)."""
+        payload = self._make(exercise_type, vocab, partners)
+        if payload is None:
+            return None
+        payload.update(extra or {})
+        return self._store(exercise_type, self.repo.progress(vocab.id).stage, payload, vocab)
+
     def next_exercise(self, *, review: bool = False, allow_llm: bool = True) -> Exercise | None:
         picked = self.pick_word(review=review)
         if picked is None:
@@ -215,7 +297,78 @@ class LearningEngine:
         self.rng.shuffle(options)
         return options, options.index(correct)
 
-    def _make(self, exercise_type: str, vocab: Vocab) -> dict[str, Any] | None:
+    def _make(self, exercise_type: str, vocab: Vocab,
+              partners: list[Vocab] | None = None) -> dict[str, Any] | None:
+        if exercise_type == "listen_choice":
+            options, answer = self._options(
+                vocab.headword, self._distractors(vocab, 3, "headword")
+            )
+            return {
+                "prompt": "Was hörst du?",
+                "word": "",
+                "audio_text": vocab.headword,
+                "options": options,
+                "answer": answer,
+                "expected": vocab.headword,
+                "explanation": f"{vocab.headword} = {vocab.meaning}",
+            }
+        if exercise_type == "listen_type":
+            payload = self._make("recall", vocab)
+            assert payload is not None
+            payload.update({"prompt": "Schreib, was du hörst.", "word": "",
+                            "audio_text": vocab.headword, "hint": vocab.meaning})
+            return payload
+        if exercise_type == "wordbank":
+            target = tokens_of(vocab.example)
+            if not 3 <= len(target) <= 12:
+                return None
+            extra: list[str] = []
+            for other in self.repo.random_delivered(12, exclude={vocab.id}):
+                for tok in tokens_of(other.example):
+                    if (len(tok) > 3 and fold(tok) not in {fold(t) for t in target}
+                            and tok not in extra):
+                        extra.append(tok)
+                        break
+                if len(extra) == 3:
+                    break
+            tiles = [*target, *extra]
+            self.rng.shuffle(tiles)
+            return {
+                "prompt": "Bilde den Satz auf Deutsch.",
+                "word": vocab.translation,
+                "tiles": tiles,
+                "target": target,
+                "expected": " ".join(target),
+                "explanation": vocab.example,
+            }
+        if exercise_type == "pairs":
+            pool = [v for v in (partners or []) if v.id != vocab.id]
+            if len(pool) < 3:
+                pool += [v for v in self.repo.random_delivered(10, exclude={vocab.id})
+                         if v.id not in {p.id for p in pool}]
+            seen = {fold(vocab.meaning)}
+            chosen = [vocab]
+            for other in pool:
+                if fold(other.meaning) not in seen and fold(other.headword) != fold(vocab.headword):
+                    seen.add(fold(other.meaning))
+                    chosen.append(other)
+                if len(chosen) == 4:
+                    break
+            if len(chosen) < 3:
+                return None
+            left = [{"id": f"l{w.id}", "text": w.headword} for w in chosen]
+            right = [{"id": f"r{w.id}", "text": w.meaning} for w in chosen]
+            self.rng.shuffle(left)
+            self.rng.shuffle(right)
+            return {
+                "prompt": "Finde die Paare.",
+                "word": "",
+                "left": left,
+                "right": right,
+                "pairs": {f"l{w.id}": f"r{w.id}" for w in chosen},
+                "expected": ", ".join(f"{w.headword} = {w.meaning}" for w in chosen),
+                "related": [w.id for w in chosen],
+            }
         if exercise_type == "mc_meaning":
             options, answer = self._options(vocab.meaning, self._distractors(vocab, 3, "meaning"))
             return {
@@ -345,7 +498,8 @@ class LearningEngine:
         )
 
     # ---- connector & grammar (no vocab id, no FSRS) -------------------------------------
-    def connector_exercise(self, connector: Connector | None = None) -> Exercise:
+    def connector_exercise(self, connector: Connector | None = None,
+                           retry: bool = False) -> Exercise:
         connector = connector or self.rng.choice(CONNECTORS)
         first = connector.word.split(" ... ")[0]
         two_part = " ... " in connector.word
@@ -369,9 +523,12 @@ class LearningEngine:
                            f"{connector.example}",
             "topic": "Konnektoren",
         }
+        if retry:
+            payload["retry"] = True
         return self._store("connector", 2, payload, None)
 
-    def grammar_exercise(self, key: str, index: int | None = None) -> Exercise:
+    def grammar_exercise(self, key: str, index: int | None = None,
+                         retry: bool = False) -> Exercise:
         topic = GRAMMAR_BY_KEY[key]
         item = topic.quiz[index if index is not None else self.rng.randrange(len(topic.quiz))]
         options = list(item.options)
@@ -385,6 +542,8 @@ class LearningEngine:
             "topic": f"Grammatik: {topic.title}",
             "grammar_key": key,
         }
+        if retry:
+            payload["retry"] = True
         return self._store("grammar", 2, payload, None)
 
     # ---- grading -----------------------------------------------------------------------------
@@ -403,28 +562,43 @@ class LearningEngine:
 
     def grade_typed(self, exercise_id: str, answer: str, today: date) -> Grade | None:
         ex = self.repo.exercise(exercise_id)
-        if ex is None or ex["exercise_type"] != "recall":
+        if ex is None or ex["exercise_type"] not in TYPED_RECALL:
             return None
         payload = ex["payload"]
-        given = fold(answer)
         accepted = payload.get("accepted", [])
-        words = given.split()
-        article_given = words[0] if words and words[0] in {"der", "die", "das"} else None
-        bare = " ".join(words[1:]) if article_given and len(words) > 1 else given
-        expected_article = payload.get("article")
-        correct, rating, note = False, Rating.Again, ""
-        if given in accepted or bare in accepted:
-            correct, rating = True, Rating.Good
-        else:
-            best = min((levenshtein(bare, a) for a in accepted), default=99)
-            target_len = max((len(a) for a in accepted), default=0)
-            if best == 1 and target_len >= 6:
-                correct, rating, note = True, Rating.Hard, "Fast richtig – kleiner Tippfehler. "
-        if correct and article_given and expected_article and article_given != expected_article:
-            correct, rating = False, Rating.Hard
-            note = f"Wort richtig, aber der Artikel ist <b>{expected_article}</b>. "
+        verdict = check_typed(answer, accepted, payload.get("article"))
+        correct = verdict["correct"]
+        rating = {"good": Rating.Good, "hard": Rating.Hard}.get(verdict["rating"], Rating.Again)
+        note = verdict["note"]
         score = 1.0 if rating == Rating.Good else 0.6 if correct else 0.0
         return self._finish(ex, answer, correct, score, rating, note, today)
+
+    def grade_tokens(self, exercise_id: str, tiles: list[str], today: date) -> Grade | None:
+        ex = self.repo.exercise(exercise_id)
+        if ex is None or ex["exercise_type"] != "wordbank":
+            return None
+        target = ex["payload"]["target"]
+        correct = check_tokens(tiles, target)
+        return self._finish(ex, " ".join(tiles), correct, 1.0 if correct else 0.0,
+                            Rating.Good if correct else Rating.Again,
+                            ex["payload"].get("explanation", ""), today)
+
+    def grade_pairs(self, exercise_id: str, attempts: list[list[str]], today: date
+                    ) -> Grade | None:
+        """``attempts`` are the [left, right] taps in order. All pairs must end up matched;
+        at most one wrong tap still counts as correct (the first pairing is a guess)."""
+        ex = self.repo.exercise(exercise_id)
+        if ex is None or ex["exercise_type"] != "pairs":
+            return None
+        verdict = check_pairs(attempts, ex["payload"]["pairs"])
+        if verdict is None:
+            return None
+        correct, mistakes = verdict
+        rating = Rating.Good if mistakes == 0 else Rating.Hard if correct else Rating.Again
+        note = "" if mistakes == 0 else f"{mistakes} falsche Zuordnung(en)."
+        return self._finish(ex, f"{len(attempts)} taps", correct,
+                            1.0 if mistakes == 0 else 0.6 if correct else 0.0, rating, note,
+                            today)
 
     def grade_external(self, exercise_id: str, answer: str, *, correct: bool, score: float,
                        feedback: str, today: date, llm_model: str | None) -> Grade | None:
@@ -453,11 +627,15 @@ class LearningEngine:
         if not self.repo.close_exercise(ex["exercise_id"]):
             grade.duplicate = True
             return grade
+        xp = 0
+        if correct:
+            xp = XP_RETRY_CORRECT if payload.get("retry") else XP_CORRECT
+        grade.xp = xp
         self.repo.record_result(
             exercise_id=ex["exercise_id"], vocab_id=vocab_id, exercise_type=ex["exercise_type"],
             stage=ex["stage"], topic=payload.get("topic", ""), answer=answer, correct=correct,
             score=score, rating=grade.rating, feedback=feedback, llm_model=llm_model,
-            local_date=today,
+            local_date=today, xp=xp,
         )
         if vocab_id is not None:
             grade.stage_after = self.apply_evidence(
@@ -489,11 +667,27 @@ class LearningEngine:
         )
         return stage
 
-    def rate_flashcard(self, vocab_id: int, rating_name: str, today: date) -> int:
+    def review_flashcard(self, vocab_id: int, rating_name: str, today: date) -> dict[str, Any]:
+        """A flashcard rating that can be undone for a few seconds (Mini App swipe)."""
+        snapshot = self.repo.snapshot_progress(vocab_id)
+        exercise_id = uuid.uuid4().hex[:10]
+        stage = self.rate_flashcard(vocab_id, rating_name, today, exercise_id=exercise_id)
+        token = uuid.uuid4().hex
+        self.repo.save_undo(token, vocab_id, exercise_id, snapshot, today)
+        progress = self.repo.progress(vocab_id)
+        return {"stage": stage, "undo_token": token, "due": progress.due,
+                "xp": 0 if rating_name == "again" else XP_FLASHCARD}
+
+    def undo_flashcard(self, token: str, now: datetime | None = None) -> int | None:
+        return self.repo.undo_rating(token, UNDO_WINDOW_SECONDS, now)
+
+    def rate_flashcard(self, vocab_id: int, rating_name: str, today: date,
+                       exercise_id: str | None = None) -> int:
         rating = {"again": Rating.Again, "hard": Rating.Hard, "good": Rating.Good,
                   "easy": Rating.Easy}[rating_name]
         exercise_id = self.repo.create_exercise("flashcard", self.repo.progress(vocab_id).stage,
-                                                {"type": "flashcard"}, vocab_id)
+                                                {"type": "flashcard"}, vocab_id,
+                                                exercise_id=exercise_id)
         self.repo.close_exercise(exercise_id)
         correct = rating != Rating.Again
         self.repo.record_result(
@@ -501,7 +695,7 @@ class LearningEngine:
             stage=self.repo.progress(vocab_id).stage, topic=(self.repo.vocab(vocab_id).topic
                                                              if self.repo.vocab(vocab_id) else ""),
             answer=rating_name, correct=correct, score=1.0 if correct else 0.0,
-            rating=rating_name, local_date=today,
+            rating=rating_name, local_date=today, xp=XP_FLASHCARD if correct else 0,
         )
         # Self-rated flashcards update FSRS but only advance stage up to recognition level:
         # stronger stages need objective evidence.

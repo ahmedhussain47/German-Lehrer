@@ -72,6 +72,11 @@ class UserSettings(BaseModel):
     paused: bool = False
     review_reminders: bool = True
     review_reminder_time: str = "18:00"
+    # Mini App (shared with the bot through the same table)
+    daily_xp_goal: int = Field(default=30, ge=10, le=500)
+    hearts_enabled: bool = False
+    animations: bool = True
+    audio_on_flip: bool = True
 
     @field_validator("start_time", "end_time", "review_reminder_time")
     @classmethod
@@ -568,9 +573,10 @@ class Repo:
 
     # ---- exercises & evidence -------------------------------------------------------
     def create_exercise(
-        self, exercise_type: str, stage: int, payload: dict[str, Any], vocab_id: int | None
+        self, exercise_type: str, stage: int, payload: dict[str, Any], vocab_id: int | None,
+        exercise_id: str | None = None,
     ) -> str:
-        exercise_id = uuid.uuid4().hex[:10]
+        exercise_id = exercise_id or uuid.uuid4().hex[:10]
         with self.db.tx() as conn:
             conn.execute(
                 "INSERT INTO exercises(exercise_id, vocab_id, exercise_type, stage, payload_json, "
@@ -624,6 +630,7 @@ class Repo:
         feedback: str = "",
         llm_model: str | None = None,
         local_date: date | None = None,
+        xp: int = 0,
     ) -> bool:
         try:
             with self.db.tx() as conn:
@@ -652,9 +659,58 @@ class Repo:
                         "ON CONFLICT(local_date) DO UPDATE SET events=events+1",
                         (local_date.isoformat(),),
                     )
+                    if xp > 0:
+                        self._add_xp(conn, local_date, xp, "exercise", exercise_id)
         except sqlite3.IntegrityError:
             return False
         return True
+
+    # ---- XP ---------------------------------------------------------------------------------
+    @staticmethod
+    def _add_xp(conn: sqlite3.Connection, local_date: date, amount: int, source: str,
+                ref: str) -> bool:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO xp_events(local_date, amount, source, ref, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (local_date.isoformat(), amount, source, ref, iso(utcnow())),
+        )
+        return cur.rowcount == 1
+
+    def add_xp(self, local_date: date, amount: int, source: str, ref: str) -> bool:
+        """Idempotent per (source, ref): a bonus is never paid twice."""
+        with self.db.tx() as conn:
+            return self._add_xp(conn, local_date, amount, source, ref)
+
+    def xp_on(self, local_date: date) -> int:
+        return int(self.db.scalar(
+            "SELECT COALESCE(SUM(amount), 0) FROM xp_events WHERE local_date=?",
+            (local_date.isoformat(),),
+        ))
+
+    def xp_total(self) -> int:
+        return int(self.db.scalar("SELECT COALESCE(SUM(amount), 0) FROM xp_events"))
+
+    def xp_for_refs(self, refs: list[str]) -> int:
+        if not refs:
+            return 0
+        marks = ",".join("?" * len(refs))
+        return int(self.db.scalar(
+            f"SELECT COALESCE(SUM(amount), 0) FROM xp_events WHERE ref IN ({marks})",
+            tuple(refs),
+        ))
+
+    def week_activity(self, today: date, days: int = 7) -> list[dict[str, Any]]:
+        start = today - timedelta(days=days - 1)
+        xp = {r[0]: r[1] for r in self.db.query(
+            "SELECT local_date, SUM(amount) FROM xp_events WHERE local_date>=? GROUP BY local_date",
+            (start.isoformat(),))}
+        events = {r[0]: r[1] for r in self.db.query(
+            "SELECT local_date, events FROM study_days WHERE local_date>=?", (start.isoformat(),))}
+        out = []
+        for i in range(days):
+            d = (start + timedelta(days=i)).isoformat()
+            out.append({"date": d, "xp": int(xp.get(d, 0)), "exercises": int(events.get(d, 0))})
+        return out
 
     def add_mistake(self, category: str, description: str, example: str = "") -> None:
         category = category.strip().lower()[:40] or "general"
@@ -680,16 +736,51 @@ class Repo:
         )
         return [dict(r) for r in rows]
 
-    def streak(self, today: date) -> int:
+    def streak_info(self, today: date) -> dict[str, Any]:
+        """Current streak in local days. One missed day per ISO week is bridged by a
+        streak freeze (spent automatically), as long as the day before it was studied."""
         days = {
             r[0] for r in self.db.query("SELECT local_date FROM study_days WHERE events > 0")
         }
+        studied_today = today.isoformat() in days
         count = 0
-        cursor = today if today.isoformat() in days else today - timedelta(days=1)
-        while cursor.isoformat() in days:
-            count += 1
-            cursor -= timedelta(days=1)
-        return count
+        frozen: list[str] = []
+        weeks_used: set[tuple[int, int]] = set()
+        cursor = today if studied_today else today - timedelta(days=1)
+        while True:
+            if cursor.isoformat() in days:
+                count += 1
+                cursor -= timedelta(days=1)
+                continue
+            week = cursor.isocalendar()[:2]
+            before = cursor - timedelta(days=1)
+            if week not in weeks_used and before.isoformat() in days:
+                weeks_used.add(week)
+                frozen.append(cursor.isoformat())
+                cursor = before
+                continue
+            break
+        this_week = today.isocalendar()[:2]
+        best = max(count, int(self.get_state("best_streak", "0") or 0))
+        return {
+            "current": count,
+            "studied_today": studied_today,
+            "frozen_days": frozen,
+            "freeze_available": this_week not in weeks_used,
+            "best": best,
+        }
+
+    def streak(self, today: date) -> int:
+        return int(self.streak_info(today)["current"])
+
+    def record_best_streak(self, today: date) -> tuple[int, bool]:
+        """Store a new best streak. Returns (current, is_new_record)."""
+        info = self.streak_info(today)
+        stored = int(self.get_state("best_streak", "0") or 0)
+        if info["current"] > stored:
+            self.set_state("best_streak", str(info["current"]))
+            return info["current"], stored > 0
+        return info["current"], False
 
     def stats(self, today: date) -> dict[str, Any]:
         q = self.db.scalar
@@ -723,6 +814,149 @@ class Repo:
             "stages": {r[0]: r[1] for r in stage_rows},
             "mistakes": self.top_mistakes(3),
         }
+
+    # ---- Mini App: words, units, undo, lesson runs ---------------------------------------
+    def vocab_in_topics(self, topics: tuple[str, ...] | list[str] | None) -> list[Vocab]:
+        """Non-retired words of these topics (None: words whose topic is no known topic)."""
+        if topics is None:
+            marks = ",".join("?" * len(TOPICS))
+            rows = self.db.query(
+                f"SELECT * FROM vocab_items WHERE status != 'retired' AND topic NOT IN ({marks}) "
+                "ORDER BY id", TOPICS)
+        else:
+            marks = ",".join("?" * len(topics))
+            rows = self.db.query(
+                f"SELECT * FROM vocab_items WHERE status != 'retired' AND topic IN ({marks}) "
+                "ORDER BY id", tuple(topics))
+        return [Vocab.from_row(r) for r in rows]
+
+    def stages_for(self, vocab_ids: list[int]) -> dict[int, int]:
+        if not vocab_ids:
+            return {}
+        marks = ",".join("?" * len(vocab_ids))
+        rows = self.db.query(
+            f"SELECT vocab_id, stage FROM word_progress WHERE vocab_id IN ({marks})",
+            tuple(vocab_ids))
+        found = {r[0]: r[1] for r in rows}
+        return {v: int(found.get(v, 0)) for v in vocab_ids}
+
+    def word_list(self, query: str = "", *, saved_only: bool = False,
+                  limit: int = 200) -> list[dict[str, Any]]:
+        sql = ("SELECT v.*, COALESCE(p.stage, 0) AS stage, COALESCE(p.saved, 0) AS saved, "
+               "p.due AS due FROM vocab_items v LEFT JOIN word_progress p ON p.vocab_id=v.id "
+               "WHERE v.status='delivered'")
+        params: list[Any] = []
+        if saved_only:
+            sql += " AND p.saved=1"
+        text = query.strip().lower()
+        if text:
+            like = f"%{text}%"
+            sql += " AND (v.lemma LIKE ? OR lower(v.german) LIKE ? OR lower(v.meaning) LIKE ?)"
+            params += [like, like, like]
+        sql += " ORDER BY v.delivered_at DESC, v.id DESC LIMIT ?"
+        params.append(limit)
+        out = []
+        for r in self.db.query(sql, tuple(params)):
+            v = Vocab.from_row(r)
+            out.append({"vocab": v, "stage": int(r["stage"]), "saved": bool(r["saved"]),
+                        "due": r["due"]})
+        return out
+
+    def snapshot_progress(self, vocab_id: int) -> dict[str, Any]:
+        with self.db.tx() as conn:
+            self._ensure_progress(conn, vocab_id)
+        row = self.db.one("SELECT * FROM word_progress WHERE vocab_id=?", (vocab_id,))
+        return dict(row)
+
+    def save_undo(self, token: str, vocab_id: int, exercise_id: str, snapshot: dict[str, Any],
+                  local_date: date) -> None:
+        with self.db.tx() as conn:
+            conn.execute(
+                "INSERT INTO rating_undo(token, vocab_id, exercise_id, progress_json, local_date, "
+                "created_at) VALUES (?,?,?,?,?,?)",
+                (token, vocab_id, exercise_id, json.dumps(snapshot), local_date.isoformat(),
+                 iso(utcnow())),
+            )
+            conn.execute("DELETE FROM rating_undo WHERE created_at < ?",
+                         (iso(utcnow() - timedelta(days=1)),))
+
+    def undo_rating(self, token: str, window_seconds: float, now: datetime | None = None
+                    ) -> int | None:
+        """Restore the word as it was before the rating. Returns the vocab id, or None if the
+        token is unknown, used, or older than the window."""
+        now = now or utcnow()
+        with self.db.tx() as conn:
+            row = conn.execute("SELECT * FROM rating_undo WHERE token=? AND used=0",
+                               (token,)).fetchone()
+            if row is None:
+                return None
+            created = parse_iso(row["created_at"])
+            if created is None or (now - created).total_seconds() > window_seconds:
+                return None
+            snap = json.loads(row["progress_json"])
+            cols = [c for c in snap if c != "vocab_id"]
+            conn.execute(
+                f"UPDATE word_progress SET {', '.join(f'{c}=?' for c in cols)} WHERE vocab_id=?",
+                (*[snap[c] for c in cols], row["vocab_id"]),
+            )
+            ex = row["exercise_id"]
+            removed = conn.execute("DELETE FROM exercise_results WHERE exercise_id=?", (ex,))
+            conn.execute("DELETE FROM exercises WHERE exercise_id=?", (ex,))
+            conn.execute("DELETE FROM xp_events WHERE source='exercise' AND ref=?", (ex,))
+            if removed.rowcount:
+                conn.execute(
+                    "UPDATE study_days SET events=MAX(0, events-1) WHERE local_date=?",
+                    (row["local_date"],))
+            conn.execute("UPDATE rating_undo SET used=1 WHERE token=?", (token,))
+            return int(row["vocab_id"])
+
+    def create_lesson_run(self, run_id: str, unit_key: str, lesson_index: int,
+                          queue: list[dict[str, Any]], words: list[int], hearts: int | None,
+                          local_date: date) -> None:
+        with self.db.tx() as conn:
+            conn.execute(
+                "UPDATE lesson_runs SET status='abandoned', finished_at=? WHERE status='active'",
+                (iso(utcnow()),))
+            conn.execute(
+                "INSERT INTO lesson_runs(run_id, unit_key, lesson_index, status, queue_json, "
+                "words_json, planned, hearts, local_date, started_at) "
+                "VALUES (?,?,?,'active',?,?,?,?,?,?)",
+                (run_id, unit_key, lesson_index, json.dumps(queue, ensure_ascii=False),
+                 json.dumps(words), len(queue), hearts, local_date.isoformat(), iso(utcnow())),
+            )
+
+    def lesson_run(self, run_id: str) -> dict[str, Any] | None:
+        row = self.db.one("SELECT * FROM lesson_runs WHERE run_id=?", (run_id,))
+        if row is None:
+            return None
+        data = dict(row)
+        data["queue"] = json.loads(row["queue_json"])
+        data["log"] = json.loads(row["log_json"])
+        data["words"] = json.loads(row["words_json"])
+        return data
+
+    def update_lesson_run(self, run_id: str, **fields: Any) -> None:
+        allowed = {"status", "queue", "log", "answered", "correct", "retries", "hearts", "xp",
+                   "finished_at"}
+        sets, params = [], []
+        for key, value in fields.items():
+            if key not in allowed:
+                msg = f"unknown lesson field {key}"
+                raise KeyError(msg)
+            column = f"{key}_json" if key in {"queue", "log"} else key
+            sets.append(f"{column}=?")
+            params.append(json.dumps(value, ensure_ascii=False) if key in {"queue", "log"}
+                          else value)
+        with self.db.tx() as conn:
+            conn.execute(f"UPDATE lesson_runs SET {', '.join(sets)} WHERE run_id=?",
+                         (*params, run_id))
+
+    def completed_lessons(self) -> dict[tuple[str, int], float]:
+        """Best accuracy of each finished lesson run, by (unit, lesson)."""
+        rows = self.db.query(
+            "SELECT unit_key, lesson_index, MAX(CAST(correct AS REAL) / MAX(answered, 1)) "
+            "FROM lesson_runs WHERE status='completed' GROUP BY unit_key, lesson_index")
+        return {(r[0], int(r[1])): float(r[2]) for r in rows}
 
     # ---- cache & tutor history ----------------------------------------------------------
     def cache_get(self, key: str) -> tuple[str, str | None] | None:

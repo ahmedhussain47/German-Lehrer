@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from deutsch_lehrer.llm.budget import GENERATION, BudgetExhausted
-from deutsch_lehrer.llm.openrouter import LLMError, LLMChain
+from deutsch_lehrer.llm.openrouter import LLMChain, LLMError
 from deutsch_lehrer.storage.repo import TOPICS, DuplicateVocabulary, Repo, UserSettings
 from deutsch_lehrer.vocab.models import VocabularyItem, WordCategory
 

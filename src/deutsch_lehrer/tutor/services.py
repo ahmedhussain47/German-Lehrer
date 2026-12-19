@@ -6,13 +6,14 @@ import html
 import json
 import logging
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from deutsch_lehrer.learning.engine import Exercise, LearningEngine
+from deutsch_lehrer.learning.engine import Exercise, Grade, LearningEngine
 from deutsch_lehrer.llm.budget import BudgetExhausted
-from deutsch_lehrer.llm.openrouter import LLMError, LLMChain
+from deutsch_lehrer.llm.openrouter import LLMChain, LLMError
 from deutsch_lehrer.storage.repo import Repo, Vocab
 from deutsch_lehrer.vocab.models import CATEGORY_LABELS, WordCategory
 
@@ -254,6 +255,27 @@ class TutorServices:
             temperature=0.2,
         )
         return EvaluationOutcome(result.value, result.source)
+
+    async def grade_sentence(self, exercise_id: str, v: Vocab, sentence: str,
+                             today: date) -> tuple[Grade | None, SentenceEvaluation, list[str]]:
+        """Stage E for bot and Mini App: AI evaluation, mistakes recorded, evidence applied.
+        Returns the grade, the evaluation and plain-text feedback lines.
+        Raises BudgetExhausted / LLMError (nothing is recorded then)."""
+        outcome = await self.evaluate_sentence(v, sentence)
+        ev = outcome.evaluation
+        for m in ev.mistakes:
+            self.repo.add_mistake(m["category"], m["description"], sentence)
+        correct = ev.correct and ev.uses_word_correctly
+        lines: list[str] = []
+        if not ev.correct or ev.corrected.strip() != sentence.strip():
+            lines.append(f"Korrektur: {ev.corrected}")
+        lines.append(ev.explanation)
+        if ev.better_version and ev.better_version.strip() != ev.corrected.strip():
+            lines.append(f"Natürlicher: {ev.better_version}")
+        grade = self.engine.grade_external(exercise_id, sentence, correct=correct, score=ev.score,
+                                           feedback="\n".join(lines), today=today,
+                                           llm_model=outcome.model)
+        return grade, ev, lines
 
     async def personal_exercise(self) -> tuple[Exercise, str]:
         mistakes = self.repo.top_mistakes(4)

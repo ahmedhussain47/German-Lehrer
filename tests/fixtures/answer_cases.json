@@ -1,0 +1,32 @@
+{
+  "_comment": "Shared answer-checking vectors: tests/test_lessons.py and frontend/src/answers.test.ts must both pass them.",
+  "typed": [
+    {"answer": "Gefühl", "accepted": ["gefühl"], "article": null, "correct": true, "rating": "good"},
+    {"answer": "Gefuehl", "accepted": ["gefühl"], "article": null, "correct": true, "rating": "good"},
+    {"answer": "strasse", "accepted": ["straße"], "article": "die", "correct": true, "rating": "good"},
+    {"answer": "Fuss", "accepted": ["fuß"], "article": "der", "correct": true, "rating": "good"},
+    {"answer": "ueberwiegend", "accepted": ["überwiegend"], "article": null, "correct": true, "rating": "good"},
+    {"answer": "  bewältigen. ", "accepted": ["bewältigen"], "article": null, "correct": true, "rating": "good"},
+    {"answer": "bewaeltigen", "accepted": ["bewältigen"], "article": null, "correct": true, "rating": "good"},
+    {"answer": "die Entscheidung", "accepted": ["die entscheidung", "entscheidung"], "article": "die", "correct": true, "rating": "good"},
+    {"answer": "der Entscheidung", "accepted": ["die entscheidung", "entscheidung"], "article": "die", "correct": false, "rating": "hard"},
+    {"answer": "Entscheidunk", "accepted": ["die entscheidung", "entscheidung"], "article": "die", "correct": true, "rating": "hard"},
+    {"answer": "Strase", "accepted": ["straße"], "article": "die", "correct": true, "rating": "hard"},
+    {"answer": "Entschuldigung", "accepted": ["die entscheidung", "entscheidung"], "article": "die", "correct": false, "rating": "again"},
+    {"answer": "Hand", "accepted": ["haus"], "article": "das", "correct": false, "rating": "again"},
+    {"answer": "", "accepted": ["haus"], "article": "das", "correct": false, "rating": "again"}
+  ],
+  "tokens": [
+    {"tiles": ["Wir", "müssen", "das", "lösen"], "target": ["Wir", "müssen", "das", "lösen"], "correct": true},
+    {"tiles": ["wir", "muessen", "das", "loesen"], "target": ["Wir", "müssen", "das", "lösen"], "correct": true},
+    {"tiles": ["Wir", "das", "müssen", "lösen"], "target": ["Wir", "müssen", "das", "lösen"], "correct": false},
+    {"tiles": ["Wir", "müssen", "das"], "target": ["Wir", "müssen", "das", "lösen"], "correct": false}
+  ],
+  "pairs": [
+    {"attempts": [["l1", "r1"], ["l2", "r2"], ["l3", "r3"]], "pairs": {"l1": "r1", "l2": "r2", "l3": "r3"}, "result": [true, 0]},
+    {"attempts": [["l1", "r2"], ["l1", "r1"], ["l2", "r2"], ["l3", "r3"]], "pairs": {"l1": "r1", "l2": "r2", "l3": "r3"}, "result": [true, 1]},
+    {"attempts": [["l1", "r2"], ["l1", "r3"], ["l1", "r1"], ["l2", "r2"], ["l3", "r3"]], "pairs": {"l1": "r1", "l2": "r2", "l3": "r3"}, "result": [false, 2]},
+    {"attempts": [["l1", "r1"], ["l2", "r2"]], "pairs": {"l1": "r1", "l2": "r2", "l3": "r3"}, "result": null},
+    {"attempts": [["l1", "r1"], ["l1", "r1"], ["l2", "r2"], ["l3", "r3"]], "pairs": {"l1": "r1", "l2": "r2", "l3": "r3"}, "result": null}
+  ]
+}
