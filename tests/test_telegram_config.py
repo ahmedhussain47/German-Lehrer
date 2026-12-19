@@ -57,6 +57,18 @@ def test_telegram_settings_require_a_local_env_file(
         TelegramSettings.from_env()
 
 
+def test_telegram_settings_accepts_only_https_mini_app_urls() -> None:
+    settings = TelegramSettings(
+        "test-token",
+        12345,
+        "https://learn.example.org/mini-app",
+    )
+
+    assert settings.mini_app_url == "https://learn.example.org/mini-app"
+    with pytest.raises(ConfigurationError, match="HTTPS URL"):
+        TelegramSettings("test-token", 12345, "http://localhost:5173")
+
+
 @pytest.mark.parametrize(
     "url",
     [

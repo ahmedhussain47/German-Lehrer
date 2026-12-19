@@ -1,4 +1,4 @@
-"""Interactive terminal client for testing the tutor with OmniRoute."""
+"""Interactive terminal client for testing the legacy exercise tutor."""
 
 import argparse
 import asyncio
@@ -56,7 +56,7 @@ async def _chat() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Chat with the German B2 tutor through OmniRoute."
+        description="Chat with the legacy German B2 exercise tutor."
     )
     parser.parse_args()
     try:

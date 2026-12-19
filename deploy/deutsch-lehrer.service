@@ -1,0 +1,35 @@
+[Unit]
+Description=Deutsch-Lehrer Telegram tutor (long polling)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=deutsch
+Group=deutsch
+WorkingDirectory=/opt/deutsch-lehrer
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONIOENCODING=utf-8
+ExecStart=/opt/deutsch-lehrer/.venv/bin/deutsch-lehrer-bot run
+Restart=on-failure
+RestartSec=20
+# 2 = configuration error, 3 = another instance already polls this bot: do not loop.
+RestartPreventExitStatus=2 3
+
+# Hardening: the bot only needs to write its data directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/deutsch-lehrer/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=450M
+
+[Install]
+WantedBy=multi-user.target

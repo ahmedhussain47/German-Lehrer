@@ -40,3 +40,11 @@ logs/
 
 /data/*
 !/data/.gitkeep
+
+# uv-managed Python and cache on the VM
+/.python/
+/.uv-cache/
+
+# Frontend dependencies and build output (rebuild with npm ci && npm run build)
+node_modules/
+/src/deutsch_lehrer/api/static/

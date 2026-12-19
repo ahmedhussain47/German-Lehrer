@@ -35,6 +35,12 @@ _OPTIONAL_FIELDS = {
     "english_translation",
     "multiple_choice_options",
     "tags",
+    "article",
+    "plural",
+    "grammatical_details",
+    "synonyms",
+    "collocations",
+    "pronunciation",
 }
 
 
@@ -101,6 +107,14 @@ def _parse_flashcard(item: Any, index: int, path: Path) -> Flashcard:
             ),
             tags=_string_tuple(item, "tags", location),
             content_source=_required_string(item, "content_source", location),
+            article=_optional_string(item, "article", location),
+            plural=_optional_string(item, "plural", location),
+            grammatical_details=_string_tuple(
+                item, "grammatical_details", location
+            ),
+            synonyms=_string_tuple(item, "synonyms", location),
+            collocations=_string_tuple(item, "collocations", location),
+            pronunciation=_optional_string(item, "pronunciation", location),
         )
     except (TypeError, ValueError) as exc:
         if isinstance(exc, ContentValidationError):

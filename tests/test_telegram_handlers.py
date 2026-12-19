@@ -65,12 +65,13 @@ def make_exercise(*, multiple_choice: bool = False) -> Flashcard:
 def build_runtime(
     memory: SQLiteMemory,
     provider: MockLLMProvider | None = None,
+    mini_app_url: str | None = None,
 ) -> tuple[dict[str, object], ToolRegistry]:
     tools = ToolRegistry()
     register_learning_tools(tools, memory, str(USER_ID))
     tutor = TutorOrchestrator(provider or MockLLMProvider([]), tools, memory)
     bot = SimpleNamespace(send_chat_action=AsyncMock())
-    settings = TelegramSettings(TOKEN, USER_ID)
+    settings = TelegramSettings(TOKEN, USER_ID, mini_app_url)
     context: dict[str, object] = {
         "settings": settings,
         "memory": memory,
@@ -255,6 +256,9 @@ async def test_start_displays_private_category_menu_and_rejects_other_users(
         "pending_rating_exercise_id": None,
         "rating_message_id": None,
         "updated_at": None,
+        "learning_mode": "graded_recall",
+        "active_presentation_id": None,
+        "pending_rating_presentation_id": None,
     }
     group = make_update(chat_type=ChatType.GROUP)
     await start(group, SimpleNamespace(**context))
@@ -284,6 +288,25 @@ async def test_start_displays_private_category_menu_and_rejects_other_users(
         "reply_markup"
     ]
     assert typed_markup.inline_keyboard == markup.inline_keyboard
+
+
+@pytest.mark.asyncio
+async def test_start_menu_includes_mini_app_button_when_https_url_is_configured(
+    memory: SQLiteMemory,
+) -> None:
+    context, _ = build_runtime(memory, mini_app_url="https://learn.example/app")
+    update = make_update()
+
+    await start(update, SimpleNamespace(**context))
+
+    markup = update.effective_message.reply_text.await_args.kwargs["reply_markup"]
+    button = next(
+        button
+        for row in markup.inline_keyboard
+        for button in row
+        if button.text == "Open learning app"
+    )
+    assert button.web_app.url == "https://learn.example/app"
 
 
 @pytest.mark.asyncio
@@ -458,7 +481,7 @@ async def test_unknown_and_wrong_answers_are_taught_recorded_and_followed_up(
     assert (
         provider.requests[0]
         .messages[-1]
-        .content.find("Do not call save_exercise instead of record_evaluation")
+        .content.find("Call record_evaluation exactly once")
         >= 0
     )
 
@@ -521,6 +544,42 @@ async def test_show_answer_requires_explicit_button_and_rating_uses_fsrs_tool(
     assert (
         "Bewertung Hard gespeichert."
         in rate.callback_query.edit_message_text.await_args.args[0]
+    )
+
+
+@pytest.mark.asyncio
+async def test_flashcard_mode_reveals_on_request_without_grading_typed_text(
+    memory: SQLiteMemory,
+) -> None:
+    exercise_id = await persist_exercise(memory)
+    provider = MockLLMProvider(
+        [LLMResponse("Natürlich, ich helfe dir gern.", (), TokenUsage(8, 6))]
+    )
+    context, _ = build_runtime(memory, provider)
+
+    flashcards_menu = make_update(callback_data="menu:flashcards")
+    await handle_callback(flashcards_menu, SimpleNamespace(**context))
+    select_category = make_update(callback_data="menu:flashcard_category:grammar")
+    await handle_callback(select_category, SimpleNamespace(**context))
+    session = await memory.get_telegram_session(str(USER_ID))
+    assert session["active_exercise_id"] == exercise_id
+    assert session["learning_mode"] == "flashcard_reveal"
+    assert session["interaction_state"] == "awaiting_answer"
+
+    typed = make_update(text="I don't know")
+    await handle_message(typed, SimpleNamespace(**context))
+    assert await memory.search_learning_history(str(USER_ID)) == ()
+
+    show = make_update(
+        callback_data=f"action:show:{exercise_id}",
+    )
+    await handle_callback(show, SimpleNamespace(**context))
+    revealed = show.callback_query.edit_message_text.await_args.args[0]
+    assert "Antwort: obwohl" in revealed
+    session = await memory.get_telegram_session(str(USER_ID))
+    assert session["interaction_state"] == "awaiting_rating"
+    assert (
+        session["pending_rating_presentation_id"] == session["active_presentation_id"]
     )
 
 

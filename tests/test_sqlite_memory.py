@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from deutsch_lehrer.learning.models import (
     CEFRLevel,
     ExerciseType,
     Flashcard,
+    LearningMode,
 )
 from deutsch_lehrer.llm.models import (
     LLMResponse,
@@ -26,6 +29,9 @@ from deutsch_lehrer.llm.provider import MockLLMProvider
 from deutsch_lehrer.memory.sqlite_memory import (
     _MIGRATIONS,
     CURRENT_SCHEMA_VERSION,
+    ActiveMiniAppActivityError,
+    EvaluationAttemptConflict,
+    InitDataReplayError,
     Mistake,
     SQLiteMemory,
 )
@@ -389,6 +395,10 @@ async def test_telegram_session_and_notification_preference_survive_restart(
         english_example_translation="Although it is raining, I am going for a walk.",
         explanation="Obwohl introduces a subordinate clause.",
         content_source="test",
+        grammatical_details=(
+            "The finite verb goes to the end of the subordinate clause.",
+        ),
+        collocations=("obwohl es regnet",),
     )
     saved = await memory.save_exercise("learner-a", exercise)
     await memory.save_telegram_session(
@@ -403,6 +413,12 @@ async def test_telegram_session_and_notification_preference_survive_restart(
 
     restarted = SQLiteMemory(path)
     session = await restarted.get_telegram_session("learner-a")
+    stored_exercise = await restarted.get_exercise("learner-a", exercise.id)
+    assert stored_exercise is not None
+    assert stored_exercise["grammatical_details"] == [
+        "The finite verb goes to the end of the subordinate clause."
+    ]
+    assert stored_exercise["collocations"] == ["obwohl es regnet"]
     assert session["pending_rating_exercise_id"] == exercise.id
     assert session["rating_message_id"] == 5679
     assert await restarted.clear_pending_rating("learner-a", exercise.id, 5679)
@@ -422,3 +438,261 @@ async def test_telegram_session_and_notification_preference_survive_restart(
     assert cleared["pending_rating_exercise_id"] is None
     assert cleared["active_exercise_id"] is None
     assert cleared["notifications_paused"] is True
+
+
+@pytest.mark.asyncio
+async def test_schema_v4_to_v5_migration_preserves_telegram_session(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "schema-v4.sqlite3"
+    with sqlite3.connect(path) as connection:
+        for version in range(1, 5):
+            for statement in _MIGRATIONS[version]:
+                connection.execute(statement)
+            connection.execute(f"PRAGMA user_version = {version}")
+        connection.execute(
+            """
+            INSERT INTO learner_profiles (user_id, created_at, updated_at)
+            VALUES ('learner-a', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO telegram_sessions
+                (user_id, chat_id, active_exercise_id, active_message_id,
+                 interaction_state, updated_at, pending_rating_exercise_id,
+                 rating_message_id)
+            VALUES ('learner-a', 1234, NULL, NULL, 'idle',
+                    '2026-01-01T00:00:00+00:00', 'old-exercise', 5678)
+            """
+        )
+
+    memory = SQLiteMemory(path)
+    session = await memory.get_telegram_session("learner-a")
+    with sqlite3.connect(path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+
+    assert version == CURRENT_SCHEMA_VERSION
+    assert session["chat_id"] == 1234
+    assert session["pending_rating_exercise_id"] == "old-exercise"
+    assert session["rating_message_id"] == 5678
+    assert session["learning_mode"] == "graded_recall"
+    assert session["active_presentation_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_schema_v5_to_v6_adds_local_auth_without_changing_learner_rows(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "schema-v5.sqlite3"
+    with sqlite3.connect(path) as connection:
+        for version in range(1, 6):
+            for statement in _MIGRATIONS[version]:
+                connection.execute(statement)
+            connection.execute(f"PRAGMA user_version = {version}")
+        connection.execute(
+            """
+            INSERT INTO learner_profiles (user_id, created_at, updated_at)
+            VALUES ('learner-a', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO learner_preferences (user_id, preference_key, value_json, updated_at)
+            VALUES ('learner-a', 'daily_goal_exercises', '5',
+                    '2026-01-01T00:00:00+00:00')
+            """
+        )
+
+    memory = SQLiteMemory(path)
+    profile = await memory.get_profile("learner-a")
+    with sqlite3.connect(path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+        profile_count = connection.execute(
+            "SELECT count(*) FROM learner_profiles"
+        ).fetchone()[0]
+        credential_count = connection.execute(
+            "SELECT count(*) FROM local_auth_credentials"
+        ).fetchone()[0]
+
+    assert version == CURRENT_SCHEMA_VERSION == 7
+    assert integrity == "ok"
+    assert profile_count == 1
+    assert credential_count == 0
+    # Check that local_auth_credentials table exists (created by migration 6/7)
+    with sqlite3.connect(path) as connection:
+        tables = [row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='local_auth_credentials'"
+        ).fetchall()]
+    assert 'local_auth_credentials' in tables
+    assert profile["preferences"]["daily_goal_exercises"] == 5
+
+
+@pytest.mark.asyncio
+async def test_local_auth_records_are_persistent_isolated_and_lock_failures(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "local-auth.sqlite3"
+    memory = SQLiteMemory(path)
+    salt = b"s" * 16
+    password_hash = b"h" * 32
+
+    assert await memory.create_local_auth_credentials(
+        "learner-a", password_salt=salt, password_hash=password_hash
+    )
+    assert not await memory.create_local_auth_credentials(
+        "learner-a", password_salt=b"n" * 16, password_hash=b"n" * 32
+    )
+    assert await memory.get_local_auth_credentials("learner-b") is None
+
+    assert not await memory.record_local_auth_failure(
+        "learner-a", maximum_attempts=2, lock_seconds=60
+    )
+    assert await memory.record_local_auth_failure(
+        "learner-a", maximum_attempts=2, lock_seconds=60
+    )
+    assert await memory.record_local_auth_failure(
+        "learner-a", maximum_attempts=2, lock_seconds=60
+    )
+
+    token_hash = hashlib.sha256(b"local-token").hexdigest()
+    session = await memory.create_local_mini_app_session(
+        "learner-a",
+        token_hash=token_hash,
+        session_expires_at="2099-01-01T00:00:00+00:00",
+    )
+    restarted = SQLiteMemory(path)
+    credentials = await restarted.get_local_auth_credentials("learner-a")
+
+    assert credentials is not None
+    assert credentials["password_salt"] == salt
+    assert credentials["password_hash"] == password_hash
+    assert credentials["locked_until"] is not None
+    assert (await restarted.get_mini_app_session(token_hash)) == {
+        "session_id": session["session_id"],
+        "user_id": "learner-a",
+        "expires_at": "2099-01-01T00:00:00+00:00",
+    }
+
+
+@pytest.mark.asyncio
+async def test_mini_app_activity_persists_and_is_isolated_by_learner(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "mini-app.sqlite3"
+    memory = SQLiteMemory(path)
+    exercise = Flashcard(
+        category=Category.VOCABULARY,
+        exercise_type=ExerciseType.GERMAN_TO_ENGLISH,
+        cefr_level=CEFRLevel.B2,
+        topic="Umwelt",
+        question="Translate umweltfreundlich.",
+        correct_answer="environmentally friendly",
+        german_example_sentence="Das Produkt ist umweltfreundlich.",
+        english_example_translation="The product is environmentally friendly.",
+        explanation="It describes something that protects the environment.",
+        content_source="test",
+    )
+    saved = await memory.save_exercise("learner-a", exercise)
+    results = await asyncio.gather(
+        memory.start_mini_app_activity(
+            "learner-a",
+            str(saved["exercise_id"]),
+            LearningMode.FLASHCARD_REVEAL,
+        ),
+        memory.start_mini_app_activity(
+            "learner-a",
+            str(saved["exercise_id"]),
+            LearningMode.FLASHCARD_REVEAL,
+        ),
+        return_exceptions=True,
+    )
+    started = next(result for result in results if isinstance(result, dict))
+    assert (
+        sum(isinstance(result, ActiveMiniAppActivityError) for result in results) == 1
+    )
+
+    restarted = SQLiteMemory(path)
+    activity_a = await restarted.get_mini_app_activity("learner-a")
+    activity_b = await restarted.get_mini_app_activity("learner-b")
+
+    assert activity_a is not None
+    assert activity_a["session_id"] == started["session_id"]
+    assert activity_a["state"] == "awaiting_reveal"
+    assert activity_a["mode"] == LearningMode.FLASHCARD_REVEAL.value
+    assert activity_b is None
+
+
+@pytest.mark.asyncio
+async def test_init_data_replay_consumption_is_atomic(tmp_path: Path) -> None:
+    memory = SQLiteMemory(tmp_path / "replay.sqlite3")
+    replay_hash = hashlib.sha256(b"signed init data").hexdigest()
+
+    async def create_session(token_suffix: str) -> object:
+        return await memory.create_mini_app_session(
+            "learner-a",
+            init_data_hash=replay_hash,
+            auth_date=100,
+            replay_expires_at=9999999999,
+            token_hash=hashlib.sha256(token_suffix.encode()).hexdigest(),
+            session_expires_at="2099-01-01T00:00:00+00:00",
+        )
+
+    results = await asyncio.gather(
+        create_session("token-a"),
+        create_session("token-b"),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(result, dict) for result in results) == 1
+    assert sum(isinstance(result, InitDataReplayError) for result in results) == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluation_attempt_reservation_is_atomic_and_binds_the_answer(
+    tmp_path: Path,
+) -> None:
+    memory = SQLiteMemory(tmp_path / "evaluation-attempt.sqlite3")
+    exercise = Flashcard(
+        category=Category.VOCABULARY,
+        exercise_type=ExerciseType.GERMAN_TO_ENGLISH,
+        cefr_level=CEFRLevel.B2,
+        topic="Umwelt",
+        question="Translate umweltfreundlich.",
+        correct_answer="environmentally friendly",
+        german_example_sentence="Das Produkt ist umweltfreundlich.",
+        english_example_translation="The product is environmentally friendly.",
+        explanation="It describes something that protects the environment.",
+        content_source="test",
+    )
+    saved = await memory.save_exercise("learner-a", exercise)
+    arguments = {
+        "presentation_id": "presentation-one",
+        "event_id": "event-one",
+        "exercise_id": str(saved["exercise_id"]),
+        "learner_answer": "environment friendly",
+    }
+
+    results = await asyncio.gather(
+        memory.begin_evaluation_attempt("learner-a", **arguments),
+        memory.begin_evaluation_attempt("learner-a", **arguments),
+    )
+    assert sorted(result["status"] for result in results) == [
+        "processing",
+        "reserved",
+    ]
+    other_presentation = await memory.begin_evaluation_attempt(
+        "learner-a",
+        presentation_id="telegram-presentation",
+        event_id="telegram-event",
+        exercise_id=str(saved["exercise_id"]),
+        learner_answer="environment friendly",
+    )
+    assert other_presentation["status"] == "processing"
+    with pytest.raises(EvaluationAttemptConflict):
+        await memory.begin_evaluation_attempt(
+            "learner-a",
+            **{**arguments, "learner_answer": "a different answer"},
+        )

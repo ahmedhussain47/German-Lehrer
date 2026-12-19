@@ -1,4 +1,4 @@
-"""OpenAI Chat Completions adapter for OmniRoute-compatible gateways."""
+"""OpenAI Chat Completions adapter for OpenAI-compatible gateways (legacy tutor)."""
 
 import logging
 from collections.abc import Sequence
@@ -52,13 +52,13 @@ class OpenAICompatibleProvider:
         try:
             completion = await self._client.chat.completions.create(**request)
         except APITimeoutError as exc:
-            raise LLMProviderTimeout("OmniRoute request timed out") from exc
+            raise LLMProviderTimeout("LLM gateway request timed out") from exc
         except APIError as exc:
             status_code = getattr(exc, "status_code", None)
             logger.warning(
-                "omniroute_request_failed",
+                "llm_request_failed",
                 extra={
-                    "event_name": "omniroute_request_failed",
+                    "event_name": "llm_request_failed",
                     "model": self._settings.model,
                     "error_type": type(exc).__name__,
                     "http_status": status_code
@@ -66,14 +66,14 @@ class OpenAICompatibleProvider:
                     else None,
                 },
             )
-            raise LLMProviderError("OmniRoute Chat Completions request failed") from exc
+            raise LLMProviderError("LLM gateway Chat Completions request failed") from exc
 
         if not completion.choices:
-            raise LLMProviderError("OmniRoute returned no completion choices")
+            raise LLMProviderError("LLM gateway returned no completion choices")
 
         usage = completion.usage
         if usage is None:
-            raise LLMProviderError("OmniRoute response did not include token usage")
+            raise LLMProviderError("LLM gateway response did not include token usage")
         try:
             usage_details = getattr(usage, "completion_tokens_details", None)
             token_usage = TokenUsage(
@@ -82,12 +82,12 @@ class OpenAICompatibleProvider:
                 reasoning_tokens=(getattr(usage_details, "reasoning_tokens", 0) or 0),
             )
         except (AttributeError, TypeError, ValueError) as exc:
-            raise LLMProviderError("OmniRoute returned invalid token usage") from exc
+            raise LLMProviderError("LLM gateway returned invalid token usage") from exc
 
         message = completion.choices[0].message
         content = message.content
         if content is not None and not isinstance(content, str):
-            raise LLMProviderError("OmniRoute returned invalid message content")
+            raise LLMProviderError("LLM gateway returned invalid message content")
 
         try:
             tool_calls = tuple(
@@ -99,7 +99,7 @@ class OpenAICompatibleProvider:
                 for tool_call in (message.tool_calls or ())
             )
         except (AttributeError, TypeError) as exc:
-            raise LLMProviderError("OmniRoute returned malformed tool calls") from exc
+            raise LLMProviderError("LLM gateway returned malformed tool calls") from exc
 
         return LLMResponse(
             content,

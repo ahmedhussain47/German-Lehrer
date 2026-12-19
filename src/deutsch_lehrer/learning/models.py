@@ -23,6 +23,7 @@ class ExerciseType(str, Enum):
     FILL_IN_THE_BLANK = "fill_in_the_blank"
     MULTIPLE_CHOICE = "multiple_choice"
     OPEN_ENDED = "open_ended"
+    SENTENCE_BUILDER = "sentence_builder"
 
 
 class CEFRLevel(str, Enum):
@@ -39,6 +40,11 @@ class ReviewRating(str, Enum):
     HARD = "hard"
     GOOD = "good"
     EASY = "easy"
+
+
+class LearningMode(str, Enum):
+    GRADED_RECALL = "graded_recall"
+    FLASHCARD_REVEAL = "flashcard_reveal"
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +97,13 @@ class Flashcard:
     accepted_answers: tuple[str, ...] = ()
     english_translation: str | None = None
     multiple_choice_options: tuple[str, ...] = ()
+    sentence_builder_tokens: tuple[str, ...] = ()
+    article: str | None = None
+    plural: str | None = None
+    grammatical_details: tuple[str, ...] = ()
+    synonyms: tuple[str, ...] = ()
+    collocations: tuple[str, ...] = ()
+    pronunciation: str | None = None
     tags: tuple[str, ...] = ()
     id: str = field(default_factory=lambda: str(uuid4()))
 
@@ -123,7 +136,7 @@ class Flashcard:
             if not isinstance(getattr(self, name), enum_type):
                 raise TypeError(f"{name} must be a {enum_type.__name__}")
 
-        for name in ("accepted_answers", "multiple_choice_options", "tags"):
+        for name in ("accepted_answers", "multiple_choice_options", "tags", "grammatical_details", "synonyms", "collocations", "sentence_builder_tokens"):
             values = getattr(self, name)
             if not isinstance(values, (tuple, list)):
                 raise TypeError(f"{name} must be a sequence of strings")
@@ -142,6 +155,14 @@ class Flashcard:
         elif self.multiple_choice_options:
             raise ValueError(
                 "multiple_choice_options are only valid for multiple-choice questions"
+            )
+
+        if self.exercise_type is ExerciseType.SENTENCE_BUILDER:
+            if len(self.sentence_builder_tokens) < 2:
+                raise ValueError("sentence builders need at least two word tokens")
+        elif self.sentence_builder_tokens:
+            raise ValueError(
+                "sentence_builder_tokens are only valid for sentence builders"
             )
 
         answers = [self.correct_answer, *self.accepted_answers]

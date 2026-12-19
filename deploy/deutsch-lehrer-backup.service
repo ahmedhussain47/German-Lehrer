@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily backup of the Deutsch-Lehrer learner database
+
+[Service]
+Type=oneshot
+User=deutsch
+Group=deutsch
+ExecStart=/opt/deutsch-lehrer/deploy/backup.sh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/deutsch-lehrer/data

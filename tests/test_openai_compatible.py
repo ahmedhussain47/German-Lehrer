@@ -68,8 +68,8 @@ def make_client(*responses: object) -> SimpleNamespace:
 
 def settings() -> LLMSettings:
     return LLMSettings(
-        base_url="http://localhost:20128/v1",
-        api_key="omniroute-test-token",
+        base_url="https://gateway.example/v1",
+        api_key="test-gateway-token",
         model="german-tutor-model",
         timeout_seconds=12,
     )
@@ -191,7 +191,7 @@ async def test_sdk_api_errors_are_wrapped_without_exposing_provider_details() ->
     )
     provider = OpenAICompatibleProvider(settings(), client=cast(AsyncOpenAI, client))
 
-    with pytest.raises(LLMProviderError, match="OmniRoute Chat Completions"):
+    with pytest.raises(LLMProviderError, match="LLM gateway Chat Completions"):
         await provider.complete((), (), max_output_tokens=20)
 
 
@@ -224,7 +224,7 @@ def test_llm_settings_load_gateway_values_without_openai_credentials() -> None:
         }
     )
 
-    assert config.base_url == "http://localhost:20128/v1"
+    assert config.base_url == "https://openrouter.ai/api/v1"
     assert config.api_key == "gateway-token"
     assert config.model == "local-model"
 
@@ -246,8 +246,8 @@ async def test_sdk_client_uses_configured_gateway_and_disables_hidden_retries() 
         provider = OpenAICompatibleProvider(settings())
 
     sdk_constructor.assert_called_once_with(
-        api_key="omniroute-test-token",
-        base_url="http://localhost:20128/v1",
+        api_key="test-gateway-token",
+        base_url="https://gateway.example/v1",
         timeout=12,
         max_retries=0,
     )

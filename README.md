@@ -1,105 +1,207 @@
 # Deutsch-Lehrer
 
-A personal German B2 learning system, initially designed for a single Telegram
-user.
+A personal German B2 tutor on Telegram. It sends practical B2 vocabulary through
+the day, teaches each word before testing it, schedules reviews with FSRS, and
+answers questions or corrects sentences through free OpenRouter models. It runs
+24/7 on one free cloud VM using long polling (no webhooks, no open ports).
 
-## Development setup
+## What it does
 
-The project uses Python 3.11 and uv:
+- **Vocabulary notifications:** 20 new B2 words or expressions per day (default),
+  one every 30 minutes between 08:00 and 17:30 Europe/Berlin (DST-aware). Each
+  word is sent at most once and the history survives restarts. Slots missed during
+  downtime are skipped, so there are no bursts. Buttons: 🔊 Aussprache,
+  📖 Mehr erfahren, ✅ Verstanden, 🔁 Wiederholen, ⭐ Speichern.
+- **Teach before test:** each word moves through stages A Introduction, B Recognition
+  (multiple choice), C Guided practice (cloze, article, matching), D Active recall
+  (typed, with hint), E Application (own sentence, corrected by the AI) and
+  F Consolidated. A word advances only on correct answers at its own level; seeing
+  it again does not count. Stages A–D never call the LLM.
+- **Menu:** 📚 Wortschatz · 🃏 Smart Flashcards · 🔗 Konnektoren · 📝 Grammatik ·
+  💬 KI-Lehrer · 🎯 Übungen · 🔄 Wiederholung · 📊 Fortschritt ·
+  ⭐ Gespeicherte Wörter · ⚙️ Einstellungen.
+  Commands: `/start /learn /review /today /progress /settings /pause /resume /help`.
+- **AI tutor:** any free text goes to the tutor. It answers questions, corrects
+  sentences, records recurring mistakes and can start exercises or introduce a new
+  word. It returns one validated JSON action per step (max 3 steps, usually 1
+  request). It has typed tools only: no SQL, shell or code.
+- **Settings in Telegram:** words per day (10/15/20/30), interval (15/30/45/60),
+  learning hours, timezone, level (B1/B2/C1), topics, explanation language,
+  vocabulary/grammar focus, pause, and a daily review reminder. Changes apply at the
+  next 30-second scheduler tick; no restart is needed.
+- **Pronunciation:** edge-tts (Microsoft read-aloud voice) with gTTS as fallback.
+  Both are free, need no key, and run on x86 and ARM. Audio is cached per word. If
+  both fail, the bot says so instead of sending a broken file.
 
-```powershell
-uv sync
-Copy-Item .env.example .env
+## LLM: OpenRouter, free models only
+
+- Every request names exactly one model. The client-side fallback chain is
+  `LLM_MODEL` followed by `LLM_FALLBACK_MODELS`. OpenRouter's `models` array,
+  routers and `~` aliases are never used.
+- The bot refuses to start if any model does not end in `:free`, unless
+  `ALLOW_PAID_MODELS=true`. Aliases and routers are refused even then. Keys that
+  don't start with `sk-or-` are refused before anything is sent.
+- On 429, 5xx, timeout, provider 400 or 404 it moves to the next model. On 401, 402
+  or 403 it stops everything. It respects `Retry-After`; otherwise it uses
+  exponential backoff with jitter. Each request also has a hard wall-clock
+  deadline, because OpenRouter can keep a connection open without ever finishing.
+- Structured output tries JSON schema first, then JSON mode, then a "JSON only"
+  prompt. Output is always validated with Pydantic; invalid output is discarded
+  and logged.
+- **Daily budget:** every request is counted in SQLite (`LLM_DAILY_REQUEST_BUDGET`,
+  per UTC day, matching OpenRouter's reset). `LLM_GENERATION_RESERVE` is kept for
+  vocabulary generation. "Mehr erfahren" explanations are cached per word. When the
+  budget is used up, the bot says so politely and every non-LLM feature keeps
+  working.
+- **Reserve:** a validated stock of unseen words, at least two days' worth, is
+  refilled in the background in batches of 6. Notifications continue during
+  outages.
+- The producing model is stored for every word, explanation, correction and tutor
+  reply.
+
+Re-test the current free models (5 requests):
+
+```bash
+uv run deutsch-lehrer-bot check-models
 ```
 
-Set `TELEGRAM_BOT_TOKEN` in `.env` before connecting a bot. Local SQLite
-databases belong in `data/` and are excluded from Git.
+## Local development (Windows or Linux)
 
-## Learning content
-
-Flashcard domain models and review ratings are defined in
-`src/deutsch_lehrer/learning/models.py`. JSON content is loaded and validated
-with `load_flashcards` from `src/deutsch_lehrer/content/loader.py`; the
-12-card UTF-8 sample set is in `src/deutsch_lehrer/content/sample_flashcards.json`.
-`LearningSettings` accepts a non-negative daily new-card limit and category
-shares that sum to 1.0. Learning progress and scheduling are not part of these
-content models.
-
-Run the test suite and lint checks with:
-
-```powershell
+```bash
+uv sync
+cp .env.example .env            # fill in the tokens; never commit .env
+uv run deutsch-lehrer-bot migrate
+uv run deutsch-lehrer-bot run --dev   # with TELEGRAM_DEV_BOT_TOKEN set
 uv run pytest
 uv run ruff check .
 ```
 
-## Tutor agent core
+Other commands: `status` (reserve, deliveries, budget), `refill --batches N`,
+`backup`, `import-gva PATH`.
 
-The provider-independent tutor loop lives in `src/deutsch_lehrer/agent/`.
-It accepts learner-message and scheduled triggers, uses registered typed tools,
-and loads/saves bounded conversation context through the
-`MemoryInterface`. `MockLLMProvider` supports deterministic orchestration tests.
-The OmniRoute Chat Completions adapter uses the official asynchronous OpenAI
-SDK. `SQLiteMemory` persists conversations, learner evidence, and model usage;
-periodic Telegram notification scheduling is not included yet.
+Only one process may poll a bot. A lock file in `data/` makes a second local
+instance exit with code 3. Across machines, Telegram itself returns
+**409 Conflict**; the bot then logs this and stops. Test locally with a separate
+dev bot (create one with @BotFather and set `TELEGRAM_DEV_BOT_TOKEN`), never with
+the bot the VM is running.
 
-The SQLite backend defaults to `data/learner_memory.sqlite3`. It stores
-observations separately from inferred proficiency estimates, records
-exercise/answer/correction evidence, tracks recurring mistakes and evidence-
-based topic mastery, and retains per-request model usage and latency (including
-reasoning-token counts when reported). Context loading limits recent messages
-and retrieves a bounded set of history relevant to the incoming message rather
-than loading the full database.
+### Importing German-Vocab-App history
 
-The CLI registers nine learner tools from `src/deutsch_lehrer/tools/domain.py`.
-They retrieve learner context, history, mistakes, due reviews, and statistics;
-save generated exercises; record evaluations; update evidence-based proficiency;
-and schedule reviews with FSRS. Review prompts omit answer and explanation
-fields. Evaluation attempts use UUID idempotency keys, and duplicate exercise
-prompts are rejected per learner. Proficiency updates require at least three
-distinct evaluations for the exact skill topic and derive levels from the
-recorded exercise CEFR levels and scores rather than accepting a model-asserted
-level. Review scheduling persists FSRS state using the learner's explicit
-Again/Hard/Good/Easy rating; background notifications are not implemented.
-
-`ExecutionPolicy` bounds steps, tool calls, output tokens per request, reported
-total tokens, context messages, and elapsed execution time. The provider
-adapter must report token usage; total usage is checked after each response, so
-the final provider request can exceed the remaining total-token budget by its
-reported prompt-token usage. Exact pre-request billing caps require
-provider-specific token counting and are not implemented.
-
-## Testing conversations with OmniRoute
-
-Copy `.env.example` to `.env`, then set `LLM_API_KEY` to the key issued by your
-OmniRoute gateway and `LLM_MODEL` to a model available through that gateway.
-`LLM_BASE_URL` defaults to `http://localhost:20128/v1`. The gateway key is used;
-no separate OpenAI subscription or OpenAI API key is required.
-
-Start a terminal conversation with:
-
-```powershell
-uv run deutsch-lehrer
+```bash
+uv run deutsch-lehrer-bot import-gva "C:/HUSSAIN/Job Huting/Project/New folder/data/vocabulary.db"
 ```
 
-The CLI stores learner memory in `data/learner_memory.sqlite3`, so conversation
-context persists across restarts. Type `/quit` or `/exit` to end the session.
+Delivered words are stored as already seen (never sent again); unsent queued words
+go into the reserve. The import is idempotent. Running it again also marks words
+that German-Vocab-App has delivered since the last run, so nothing is repeated.
 
-## Telegram bot
+## Data and safety
 
-The asynchronous Telegram bot reuses the tutor, SQLite memory, and registered
-learning tools. It accepts updates only from `TELEGRAM_ALLOWED_USER_ID` in a
-private chat. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_ID` in the
-ignored project-root `.env` file; both Telegram settings are read directly from
-that file. Keep the existing `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`
-settings there for OmniRoute.
+- One SQLite file, `data/learner_memory.sqlite3`, shared with the legacy tutor
+  and Mini App tables, which are never modified. The tutor tracks its own schema in
+  `app_schema_migrations` and backs up the whole database before every migration
+  (`data/backups/`).
+- Only `TELEGRAM_ALLOWED_USER_ID` in a private chat is served; every other update
+  is dropped silently.
+- Tokens and keys are never logged. A redaction filter masks Telegram tokens and
+  OpenRouter keys, and HTTP client request logs are silenced.
+- `.env`, databases, backups, logs and caches are git-ignored.
 
-From the project root, install/sync dependencies and start polling:
+## Deployment on a free VM
 
-```powershell
-uv sync
-uv run deutsch-lehrer-bot
+Any Ubuntu 22.04/24.04 or Debian 12 VM works, x86_64 or ARM64. Examples: Oracle
+Cloud Always Free (Ampere A1 ARM, or VM.Standard.E2.1.Micro), or a Google Cloud
+e2-micro in us-west1, us-central1 or us-east1. The bot needs about 150 MB of RAM.
+No inbound ports are needed besides SSH.
+
+### 1. Create the VM
+
+1. Create an Ubuntu 24.04 instance on the free tier and add your SSH public key.
+2. Keep only SSH (22) open in the firewall or security list. Long polling needs no
+   inbound ports.
+
+### 2. Get the code onto the VM
+
+Either push this repository to a **private** GitHub repo and clone it:
+
+```bash
+ssh ubuntu@VM_IP
+sudo git clone https://github.com/<you>/Deutsch-Lehrer.git /opt/deutsch-lehrer
 ```
 
-The bot persists the active exercise, Telegram message ID, interaction state,
-and notification pause preference in the SQLite database. `/pause` and
-`/resume` record the preference, but periodic notifications are not implemented.
+or copy it from your PC (from the project folder, Git Bash/WSL):
+
+```bash
+rsync -av --exclude .venv --exclude data --exclude .env --exclude node_modules \
+  ./ ubuntu@VM_IP:/tmp/deutsch-lehrer/
+ssh ubuntu@VM_IP 'sudo mv /tmp/deutsch-lehrer /opt/deutsch-lehrer'
+```
+
+### 3. Copy `.env` safely (never commit it)
+
+```bash
+scp .env ubuntu@VM_IP:/tmp/dl.env
+ssh ubuntu@VM_IP 'sudo install -m 600 /tmp/dl.env /opt/deutsch-lehrer/.env && shred -u /tmp/dl.env'
+```
+
+### 4. Move your learner database (keeps all history)
+
+On your PC, **stop the local bot first**, then make a consistent copy:
+
+```bash
+uv run deutsch-lehrer-bot backup        # prints data/backups/learner_memory_manual_<time>.sqlite3
+scp data/backups/learner_memory_manual_<time>.sqlite3 ubuntu@VM_IP:/tmp/learner.sqlite3
+ssh ubuntu@VM_IP 'sudo mkdir -p /opt/deutsch-lehrer/data && sudo install -m 600 /tmp/learner.sqlite3 /opt/deutsch-lehrer/data/learner_memory.sqlite3 && rm /tmp/learner.sqlite3'
+```
+
+Copy only the backup file, never the live `.sqlite3` together with its `-wal`/`-shm` files.
+
+### 5. Set up and start
+
+```bash
+ssh ubuntu@VM_IP
+sudo bash /opt/deutsch-lehrer/deploy/setup.sh   # uv, Python, deps, user, systemd, backups
+sudo systemctl start deutsch-lehrer
+journalctl -u deutsch-lehrer -f                 # look for "Bot @... ready"
+```
+
+`setup.sh` creates the non-root `deutsch` user, installs uv and Python inside
+`/opt/deutsch-lehrer`, runs `uv sync --frozen --no-dev` and the migration, adds a
+1 GB swap file on small VMs, and enables the service (restart on failure, start
+on boot) and the daily backup timer (02:30, keeps the last 7, in
+`data/backups/daily`).
+
+### Operations
+
+```bash
+sudo systemctl status deutsch-lehrer
+journalctl -u deutsch-lehrer --since today
+sudo -u deutsch bash -c 'cd /opt/deutsch-lehrer && .venv/bin/deutsch-lehrer-bot status'
+```
+
+**Update to a new version**
+
+```bash
+cd /opt/deutsch-lehrer
+sudo -u deutsch git pull            # or rsync the new code as in step 2
+sudo bash deploy/setup.sh           # re-syncs dependencies, migrates (with backup)
+sudo systemctl restart deutsch-lehrer
+```
+
+**Restore a backup**
+
+```bash
+sudo systemctl stop deutsch-lehrer
+cd /opt/deutsch-lehrer/data
+sudo -u deutsch cp learner_memory.sqlite3 learner_memory.before_restore.sqlite3
+gunzip -c backups/daily/learner_memory_<stamp>.sqlite3.gz | sudo -u deutsch tee learner_memory.sqlite3 >/dev/null
+sudo rm -f learner_memory.sqlite3-wal learner_memory.sqlite3-shm
+sudo systemctl start deutsch-lehrer
+```
+
+## Legacy components
+
+The earlier exercise-centric tutor (`deutsch_lehrer.agent`, `tools`, `memory`,
+`bot.handlers`, entry point `deutsch-lehrer-legacy-bot`) and the Mini App API and
+React frontend (`api/`, `frontend/`) are kept but are not used by the Telegram
+tutor. See [docs/legacy-mini-app.md](docs/legacy-mini-app.md).

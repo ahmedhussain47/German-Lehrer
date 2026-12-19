@@ -17,6 +17,7 @@ def make_card(
     exercise_type: ExerciseType = ExerciseType.GERMAN_TO_ENGLISH,
     multiple_choice_options: tuple[str, ...] = (),
     accepted_answers: tuple[str, ...] = (),
+    sentence_builder_tokens: tuple[str, ...] = (),
 ) -> Flashcard:
     return Flashcard(
         category=Category.VOCABULARY,
@@ -31,6 +32,7 @@ def make_card(
         content_source="Test fixture",
         multiple_choice_options=multiple_choice_options,
         accepted_answers=accepted_answers,
+        sentence_builder_tokens=sentence_builder_tokens,
     )
 
 
@@ -78,11 +80,47 @@ def test_learning_settings_accept_configurable_category_shares() -> None:
             Category.GRAMMAR: 0.25,
         },
     )
-
     assert settings.daily_new_card_limit == 12
     assert settings.category_distribution[Category.VOCABULARY] == 0.75
     with pytest.raises(TypeError):
         settings.category_distribution[Category.VOCABULARY] = 0.5
+
+
+def test_sentence_builder_requires_a_word_bank_and_preserves_flashcard_details() -> (
+    None
+):
+    card = make_card(
+        exercise_type=ExerciseType.SENTENCE_BUILDER,
+        sentence_builder_tokens=("Das", "Auto", "ist", "umweltfreundlich", "."),
+    )
+    detailed = Flashcard(
+        category=card.category,
+        exercise_type=card.exercise_type,
+        cefr_level=card.cefr_level,
+        topic=card.topic,
+        question=card.question,
+        correct_answer=card.correct_answer,
+        german_example_sentence=card.german_example_sentence,
+        english_example_translation=card.english_example_translation,
+        explanation=card.explanation,
+        content_source=card.content_source,
+        article="das",
+        plural="die Autos",
+        grammatical_details=("Neuter noun",),
+        synonyms=("Kraftfahrzeug",),
+        collocations=("umweltfreundliches Auto",),
+        pronunciation="Auto",
+        sentence_builder_tokens=card.sentence_builder_tokens,
+    )
+
+    assert detailed.article == "das"
+    assert detailed.grammatical_details == ("Neuter noun",)
+    assert detailed.sentence_builder_tokens == card.sentence_builder_tokens
+
+
+def test_sentence_builder_rejects_missing_tokens() -> None:
+    with pytest.raises(ValueError, match="at least two word tokens"):
+        make_card(exercise_type=ExerciseType.SENTENCE_BUILDER)
 
 
 @pytest.mark.parametrize(
