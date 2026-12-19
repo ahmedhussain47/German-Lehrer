@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from deutsch_lehrer.learning.content import GRAMMAR, GRAMMAR_BY_KEY
 from deutsch_lehrer.learning.engine import Exercise, LearningEngine
-from deutsch_lehrer.llm.openrouter import OpenRouterClient
+from deutsch_lehrer.llm.openrouter import LLMChain
 from deutsch_lehrer.storage.repo import STAGE_NAMES, Repo
 
 logger = logging.getLogger(__name__)
@@ -183,7 +183,7 @@ class TutorReply:
 
 
 class TutorAgent:
-    def __init__(self, repo: Repo, engine: LearningEngine, llm: OpenRouterClient) -> None:
+    def __init__(self, repo: Repo, engine: LearningEngine, llm: LLMChain) -> None:
         self.repo = repo
         self.engine = engine
         self.llm = llm

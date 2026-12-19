@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from deutsch_lehrer.llm.budget import GENERATION, BudgetExhausted
-from deutsch_lehrer.llm.openrouter import LLMError, OpenRouterClient
+from deutsch_lehrer.llm.openrouter import LLMError, LLMChain
 from deutsch_lehrer.storage.repo import TOPICS, DuplicateVocabulary, Repo, UserSettings
 from deutsch_lehrer.vocab.models import VocabularyItem, WordCategory
 
@@ -174,7 +174,7 @@ def store_batch(
 
 
 class VocabularyGenerator:
-    def __init__(self, repo: Repo, llm: OpenRouterClient, batch_size: int = 6) -> None:
+    def __init__(self, repo: Repo, llm: LLMChain, batch_size: int = 6) -> None:
         self.repo = repo
         self.llm = llm
         self.batch_size = batch_size
@@ -192,11 +192,11 @@ class VocabularyGenerator:
             temperature=0.8,
         )
         outcome = store_batch(
-            self.repo, result.value, topic=topic, level=settings.level, model=result.model
+            self.repo, result.value, topic=topic, level=settings.level, model=result.source
         )
         logger.info(
             "Generated %d new items (%d rejected) on %r with %s",
-            len(outcome.added), len(outcome.rejected), topic, result.model,
+            len(outcome.added), len(outcome.rejected), topic, result.source,
         )
         return outcome
 

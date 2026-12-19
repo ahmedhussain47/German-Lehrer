@@ -161,7 +161,7 @@ def test_migration_keeps_legacy_data_and_backs_up_first(tmp_path):
     legacy.close()
 
     db = Database(path, tmp_path / "backups")
-    assert db.migrate() == [1]
+    assert db.migrate() == [1, 2]
     assert db.scalar("SELECT user_id FROM learner_profiles") == "42"
     assert db.scalar("PRAGMA user_version") == 7  # legacy schema version untouched
     backups = list((tmp_path / "backups").glob("*.sqlite3"))

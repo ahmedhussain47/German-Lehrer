@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -187,6 +188,55 @@ MIGRATIONS: dict[int, tuple[str, str]] = {
         );
         """,
     ),
+    2: (
+        "providers, xp and mini app lessons",
+        """
+        ALTER TABLE llm_usage ADD COLUMN provider TEXT NOT NULL DEFAULT 'openrouter';
+        CREATE INDEX idx_llm_usage_provider ON llm_usage(usage_day, provider);
+
+        CREATE TABLE xp_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            local_date TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            ref TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (source, ref)
+        );
+        CREATE INDEX idx_xp_day ON xp_events(local_date);
+
+        CREATE TABLE lesson_runs (
+            run_id TEXT PRIMARY KEY,
+            unit_key TEXT NOT NULL,
+            lesson_index INTEGER NOT NULL,
+            status TEXT NOT NULL
+                CHECK (status IN ('active', 'completed', 'failed', 'abandoned')),
+            queue_json TEXT NOT NULL,
+            log_json TEXT NOT NULL DEFAULT '[]',
+            words_json TEXT NOT NULL DEFAULT '[]',
+            planned INTEGER NOT NULL,
+            answered INTEGER NOT NULL DEFAULT 0,
+            correct INTEGER NOT NULL DEFAULT 0,
+            retries INTEGER NOT NULL DEFAULT 0,
+            hearts INTEGER,
+            xp INTEGER NOT NULL DEFAULT 0,
+            local_date TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+        CREATE INDEX idx_lesson_runs_unit ON lesson_runs(unit_key, lesson_index, status);
+
+        CREATE TABLE rating_undo (
+            token TEXT PRIMARY KEY,
+            vocab_id INTEGER NOT NULL,
+            exercise_id TEXT NOT NULL,
+            progress_json TEXT NOT NULL,
+            local_date TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0
+        )
+        """,
+    ),
 }
 CURRENT_VERSION = max(MIGRATIONS)
 
@@ -219,6 +269,9 @@ class Database:
         self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA journal_mode = WAL")
         self._in_tx = False
+        # One connection per process, shared by async handlers and worker threads: the
+        # lock keeps a transaction from interleaving with another thread's statements.
+        self._lock = threading.RLock()
 
     def close(self) -> None:
         self.conn.close()
@@ -226,29 +279,33 @@ class Database:
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:
         """Atomic write transaction (re-entrant: nested calls join the outer one)."""
-        if self._in_tx:
-            yield self.conn
-            return
-        self.conn.execute("BEGIN IMMEDIATE")
-        self._in_tx = True
-        try:
-            yield self.conn
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-        else:
-            self.conn.execute("COMMIT")
-        finally:
-            self._in_tx = False
+        with self._lock:
+            if self._in_tx:
+                yield self.conn
+                return
+            self.conn.execute("BEGIN IMMEDIATE")
+            self._in_tx = True
+            try:
+                yield self.conn
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            else:
+                self.conn.execute("COMMIT")
+            finally:
+                self._in_tx = False
 
     def query(self, sql: str, params: tuple | dict = ()) -> list[sqlite3.Row]:
-        return self.conn.execute(sql, params).fetchall()
+        with self._lock:
+            return self.conn.execute(sql, params).fetchall()
 
     def one(self, sql: str, params: tuple | dict = ()) -> sqlite3.Row | None:
-        return self.conn.execute(sql, params).fetchone()
+        with self._lock:
+            return self.conn.execute(sql, params).fetchone()
 
     def scalar(self, sql: str, params: tuple | dict = ()) -> object:
-        row = self.conn.execute(sql, params).fetchone()
+        with self._lock:
+            row = self.conn.execute(sql, params).fetchone()
         return None if row is None else row[0]
 
     # ---- migrations -------------------------------------------------------

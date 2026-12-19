@@ -187,7 +187,7 @@ async def test_word_buttons(env):
     await bot.on_callback(make_update(data=f"w:rep:{vid}"), env.ctx)
     assert env.rt.repo.due_vocab()[0].id == vid
     # "Mehr erfahren" without budget -> offline details, no LLM call
-    env.rt.budget.daily_budget = 0
+    env.rt.budget["openrouter"].daily_budget = 0
     await bot.on_callback(make_update(data=f"w:more:{vid}"), env.ctx)
     assert "to cope with" in last_text(env) and env.llm.calls == []
     await bot.on_callback(make_update(data=f"w:test:{vid}"), env.ctx)
@@ -241,7 +241,7 @@ async def test_free_text_goes_to_tutor_and_budget_exhaustion_is_polite(env):
     }]
     await bot.on_text(make_update(text="Was heißt zumal?"), env.ctx)
     assert "<b>Gern!</b>" in last_text(env)
-    env.rt.budget.daily_budget = 0
+    env.rt.budget["openrouter"].daily_budget = 0
     await bot.on_text(make_update(text="Noch eine Frage"), env.ctx)
     assert "KI-Tageslimit" in last_text(env)
     assert len(env.llm.calls) == 1

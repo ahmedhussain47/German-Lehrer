@@ -7,8 +7,8 @@ from typing import Any
 
 from deutsch_lehrer.audio import Pronouncer
 from deutsch_lehrer.learning.engine import LearningEngine
-from deutsch_lehrer.llm.budget import LLMBudget
-from deutsch_lehrer.llm.openrouter import OpenRouterClient
+from deutsch_lehrer.llm.budget import BudgetBook
+from deutsch_lehrer.llm.openrouter import LLMChain, build_llm_chain
 from deutsch_lehrer.settings import AppSettings
 from deutsch_lehrer.storage.db import Database
 from deutsch_lehrer.storage.repo import Repo, UserSettings
@@ -22,8 +22,8 @@ class Runtime:
     settings: AppSettings
     db: Database
     repo: Repo
-    budget: LLMBudget
-    llm: OpenRouterClient
+    budget: BudgetBook
+    llm: LLMChain
     engine: LearningEngine
     generator: VocabularyGenerator
     services: TutorServices
@@ -50,14 +50,14 @@ def default_user_settings(settings: AppSettings) -> UserSettings:
 
 def build_runtime(settings: AppSettings, *, llm_client: Any | None = None,
                   engine: LearningEngine | None = None) -> Runtime:
-    settings.check_free_model_guard()
-    settings.check_llm_key()
+    settings.check_provider_guards()
     settings.check_budget()
     db = Database(settings.database_path, settings.backup_dir)
     db.migrate()
     repo = Repo(db, default_user_settings(settings))
-    budget = LLMBudget(db, settings.llm_daily_request_budget, settings.llm_generation_reserve)
-    llm = OpenRouterClient(settings, budget, client=llm_client)
+    clients = dict.fromkeys(("gemini", "github", "openrouter"), llm_client) if llm_client else None
+    llm = build_llm_chain(settings, db, clients=clients)
+    budget = llm.budget
     engine = engine or LearningEngine(repo)
     return Runtime(
         settings=settings,

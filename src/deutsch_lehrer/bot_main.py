@@ -108,8 +108,9 @@ async def _admin(settings, command: str, args: argparse.Namespace) -> None:
         elif command == "check-models":
             from deutsch_lehrer.llm.openrouter import probe_models
 
-            for model, ok, detail in await probe_models(settings, rt.budget):
-                print(f"{'OK  ' if ok else 'FAIL'} {model}: {detail}")
+            for model, ok, detail in await probe_models(rt.llm):
+                status = "SKIP" if detail == "skipped" else "OK  " if ok else "FAIL"
+                print(f"{status} {model}" + ("" if detail == "skipped" else f": {detail}"))
         elif command == "refill":
             settings_ = rt.repo.settings()
             for _ in range(max(1, args.batches)):

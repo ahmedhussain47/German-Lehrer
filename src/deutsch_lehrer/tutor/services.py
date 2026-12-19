@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from deutsch_lehrer.learning.engine import Exercise, LearningEngine
 from deutsch_lehrer.llm.budget import BudgetExhausted
-from deutsch_lehrer.llm.openrouter import LLMError, OpenRouterClient
+from deutsch_lehrer.llm.openrouter import LLMError, LLMChain
 from deutsch_lehrer.storage.repo import Repo, Vocab
 from deutsch_lehrer.vocab.models import CATEGORY_LABELS, WordCategory
 
@@ -191,7 +191,7 @@ QUIZ_SCHEMA = _schema(
 class TutorServices:
     repo: Repo
     engine: LearningEngine
-    llm: OpenRouterClient | None
+    llm: LLMChain | None
     errors: list[str] = field(default_factory=list)
 
     def _lang(self) -> str:
@@ -229,8 +229,8 @@ class TutorServices:
             logger.warning("Explanation failed: %s", exc)
             return offline_details(v) + "\n\n<i>(KI gerade nicht erreichbar.)</i>", "offline"
         text = render_explanation(v, result.value)
-        self.repo.cache_set(key, text, result.model)
-        return text, result.model
+        self.repo.cache_set(key, text, result.source)
+        return text, result.source
 
     async def evaluate_sentence(self, v: Vocab, sentence: str) -> EvaluationOutcome:
         messages = [
@@ -253,7 +253,7 @@ class TutorServices:
             validate=lambda d: SentenceEvaluation.model_validate(d), purpose="correction",
             temperature=0.2,
         )
-        return EvaluationOutcome(result.value, result.model)
+        return EvaluationOutcome(result.value, result.source)
 
     async def personal_exercise(self) -> tuple[Exercise, str]:
         mistakes = self.repo.top_mistakes(4)
@@ -286,10 +286,10 @@ class TutorServices:
             "expected": quiz.options[quiz.answer_index],
             "explanation": quiz.explanation,
             "topic": f"KI: {quiz.focus}"[:60] if quiz.focus else "KI-Übung",
-            "llm_model": result.model,
+            "llm_model": result.source,
         }
         exercise_id = self.repo.create_exercise("personal", 2, payload, None)
-        return LearningEngine.render(exercise_id, payload, 2, None), result.model
+        return LearningEngine.render(exercise_id, payload, 2, None), result.source
 
 
 def mistakes_json(evaluation: SentenceEvaluation) -> str:

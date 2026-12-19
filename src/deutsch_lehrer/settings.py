@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -22,6 +23,33 @@ DEFAULT_FALLBACK_MODELS = (
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 )
 _AUTO_ROUTERS = {"openrouter/auto", "openrouter/free", "auto"}
+
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+# Stable Flash-class models listed as "Free of charge" on Google's pricing page (Dec 2026).
+DEFAULT_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+GITHUB_MODELS_BASE_URL = "https://models.github.ai/inference"
+DEFAULT_GITHUB_MODELS = ("openai/gpt-4.1-mini",)
+PROVIDERS = ("gemini", "github", "openrouter")
+DEFAULT_PROVIDER_CHAIN = PROVIDERS
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    """One entry of the provider chain: an OpenAI-compatible endpoint plus its models."""
+
+    name: str
+    base_url: str
+    api_key: str = field(repr=False)
+    models: tuple[str, ...]
+    request_timeout: float
+    interactive_timeout: float
+    daily_budget: int
+    generation_reserve: int
+    max_attempts: int
+    # Where a "per day" 429 applies: Gemini counts per project and model, OpenRouter
+    # counts all free models together.
+    daily_cap_scope: str = "provider"
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 class SettingsError(ValueError):
@@ -46,6 +74,27 @@ class AppSettings(BaseModel):
     llm_daily_request_budget: int = Field(default=40, ge=0)
     llm_generation_reserve: int = Field(default=12, ge=0)
 
+    llm_provider_chain: list[str] = Field(default_factory=lambda: list(DEFAULT_PROVIDER_CHAIN))
+    llm_max_attempts: int = Field(default=3, ge=1, le=5)
+
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_base_url: str = GEMINI_BASE_URL
+    gemini_models: list[str] = Field(default_factory=lambda: list(DEFAULT_GEMINI_MODELS))
+    gemini_timeout_seconds: float = Field(default=90, ge=5)
+    gemini_interactive_timeout_seconds: float = Field(default=40, ge=5)
+    gemini_daily_request_budget: int = Field(default=200, ge=0)
+    gemini_generation_reserve: int = Field(default=40, ge=0)
+    gemini_max_attempts: int = Field(default=2, ge=1, le=5)
+
+    github_models_token: SecretStr = SecretStr("")
+    github_models_base_url: str = GITHUB_MODELS_BASE_URL
+    github_models_models: list[str] = Field(default_factory=lambda: list(DEFAULT_GITHUB_MODELS))
+    github_models_timeout_seconds: float = Field(default=90, ge=5)
+    github_models_interactive_timeout_seconds: float = Field(default=40, ge=5)
+    github_models_daily_request_budget: int = Field(default=40, ge=0)
+    github_models_generation_reserve: int = Field(default=10, ge=0)
+    github_models_max_attempts: int = Field(default=2, ge=1, le=5)
+
     database_path: Path = Path("data") / "learner_memory.sqlite3"
     audio_cache_dir: Path = Path("data") / "audio"
     backup_dir: Path = Path("data") / "backups"
@@ -57,14 +106,29 @@ class AppSettings(BaseModel):
     default_end_time: str = "17:30"
     tts_enabled: bool = True
 
-    @field_validator("llm_base_url")
+    @field_validator("llm_base_url", "gemini_base_url", "github_models_base_url")
     @classmethod
     def _base_url(cls, v: str) -> str:
         v = v.strip().rstrip("/")
         if not v.startswith("https://"):
-            msg = "LLM_BASE_URL must be an https:// URL"
+            msg = "LLM base URLs must be https:// URLs"
             raise ValueError(msg)
         return v
+
+    @field_validator("llm_provider_chain")
+    @classmethod
+    def _chain(cls, v: list[str]) -> list[str]:
+        chain: list[str] = []
+        for name in (n.strip().lower() for n in v):
+            if name not in PROVIDERS:
+                msg = f"LLM_PROVIDER_CHAIN contains unknown provider {name!r} ({', '.join(PROVIDERS)})"
+                raise ValueError(msg)
+            if name not in chain:
+                chain.append(name)
+        if not chain:
+            msg = "LLM_PROVIDER_CHAIN is empty"
+            raise ValueError(msg)
+        return chain
 
     # ---- derived --------------------------------------------------------
     @property
@@ -90,6 +154,8 @@ class AppSettings(BaseModel):
             self.telegram_bot_token.get_secret_value(),
             self.telegram_dev_bot_token.get_secret_value(),
             self.llm_api_key.get_secret_value(),
+            self.gemini_api_key.get_secret_value(),
+            self.github_models_token.get_secret_value(),
         )
         return [v for v in values if v]
 
@@ -122,6 +188,78 @@ class AppSettings(BaseModel):
                     )
                     raise SettingsError(msg)
 
+    def check_provider_guards(self) -> None:
+        """Model and key checks for every provider that is configured (has a key)."""
+        for model in [*self.gemini_models, *self.github_models_models]:
+            _check_single_model("GEMINI_MODELS/GITHUB_MODELS_MODELS", model.strip())
+        gemini = self.gemini_api_key.get_secret_value()
+        if gemini and (gemini.startswith(("sk-or-", "github_pat_", "ghp_")) or " " in gemini):
+            msg = "GEMINI_API_KEY does not look like a Google AI Studio key"
+            raise SettingsError(msg)
+        token = self.github_models_token.get_secret_value()
+        if token and not token.startswith("github_pat_"):
+            msg = (
+                "GITHUB_MODELS_TOKEN must be a fine-grained personal access token "
+                "(github_pat_...) with only the 'models: read' permission"
+            )
+            raise SettingsError(msg)
+        if "openrouter" in self.llm_provider_chain and self.llm_api_key.get_secret_value():
+            self.check_free_model_guard()
+            self.check_llm_key()
+        for name, budget, reserve in (
+            ("GEMINI", self.gemini_daily_request_budget, self.gemini_generation_reserve),
+            ("GITHUB_MODELS", self.github_models_daily_request_budget,
+             self.github_models_generation_reserve),
+        ):
+            if reserve > budget:
+                msg = f"{name}_GENERATION_RESERVE cannot exceed {name}_DAILY_REQUEST_BUDGET"
+                raise SettingsError(msg)
+
+    def providers(self) -> tuple[list[ProviderConfig], list[str]]:
+        """The configured provider chain, plus one line per provider that is skipped."""
+        configs: list[ProviderConfig] = []
+        skipped: list[str] = []
+        for name in self.llm_provider_chain:
+            if name == "gemini":
+                key = self.gemini_api_key.get_secret_value()
+                if not key:
+                    skipped.append("gemini skipped: GEMINI_API_KEY is not set")
+                    continue
+                configs.append(ProviderConfig(
+                    "gemini", self.gemini_base_url, key, _models(self.gemini_models),
+                    self.gemini_timeout_seconds, self.gemini_interactive_timeout_seconds,
+                    self.gemini_daily_request_budget, self.gemini_generation_reserve,
+                    self.gemini_max_attempts, daily_cap_scope="model",
+                ))
+            elif name == "github":
+                key = self.github_models_token.get_secret_value()
+                if not key:
+                    skipped.append("github skipped: GITHUB_MODELS_TOKEN is not set")
+                    continue
+                configs.append(ProviderConfig(
+                    "github", self.github_models_base_url, key, _models(self.github_models_models),
+                    self.github_models_timeout_seconds,
+                    self.github_models_interactive_timeout_seconds,
+                    self.github_models_daily_request_budget,
+                    self.github_models_generation_reserve, self.github_models_max_attempts,
+                    daily_cap_scope="model",
+                    headers=(("X-GitHub-Api-Version", "2022-11-28"),),
+                ))
+            else:
+                key = self.llm_api_key.get_secret_value()
+                if not key:
+                    skipped.append("openrouter skipped: LLM_API_KEY is not set")
+                    continue
+                configs.append(ProviderConfig(
+                    "openrouter", self.llm_base_url, key, tuple(self.model_chain),
+                    self.llm_timeout_seconds, self.llm_interactive_timeout_seconds,
+                    self.llm_daily_request_budget, self.llm_generation_reserve,
+                    self.llm_max_attempts,
+                    headers=(("HTTP-Referer", self.openrouter_site_url),
+                             ("X-Title", self.openrouter_app_name)),
+                ))
+        return configs, skipped
+
     def check_llm_key(self) -> None:
         key = self.llm_api_key.get_secret_value()
         if not key:
@@ -143,6 +281,28 @@ class AppSettings(BaseModel):
         if self.llm_generation_reserve > self.llm_daily_request_budget:
             msg = "LLM_GENERATION_RESERVE cannot exceed LLM_DAILY_REQUEST_BUDGET"
             raise SettingsError(msg)
+
+
+def _check_single_model(name: str, model: str) -> None:
+    if not model:
+        return
+    if model.startswith("~"):
+        msg = f"{name} contains alias model {model!r}; '~' aliases are never allowed"
+        raise SettingsError(msg)
+    if model.split(":")[0] in _AUTO_ROUTERS or model.startswith("openrouter/"):
+        msg = f"{name} contains router model {model!r}; routers are never allowed"
+        raise SettingsError(msg)
+    if "," in model or " " in model:
+        msg = f"{name} entry {model!r} is not a single model id"
+        raise SettingsError(msg)
+
+
+def _models(models: list[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    for model in (m.strip() for m in models):
+        if model and model not in out:
+            out.append(model)
+    return tuple(out)
 
 
 def _bool(value: str | None, default: bool) -> bool:
@@ -199,6 +359,27 @@ def load_settings(
             llm_batch_size=int(get("LLM_BATCH_SIZE", "6")),
             llm_daily_request_budget=int(get("LLM_DAILY_REQUEST_BUDGET", "40")),
             llm_generation_reserve=int(get("LLM_GENERATION_RESERVE", "12")),
+            llm_provider_chain=_list(values.get("LLM_PROVIDER_CHAIN"), DEFAULT_PROVIDER_CHAIN),
+            llm_max_attempts=int(get("LLM_MAX_ATTEMPTS", "3")),
+            gemini_api_key=SecretStr(get("GEMINI_API_KEY")),
+            gemini_base_url=get("GEMINI_BASE_URL", GEMINI_BASE_URL),
+            gemini_models=_list(values.get("GEMINI_MODELS"), DEFAULT_GEMINI_MODELS),
+            gemini_timeout_seconds=float(get("GEMINI_TIMEOUT_SECONDS", "90")),
+            gemini_interactive_timeout_seconds=float(
+                get("GEMINI_INTERACTIVE_TIMEOUT_SECONDS", "40")),
+            gemini_daily_request_budget=int(get("GEMINI_DAILY_REQUEST_BUDGET", "200")),
+            gemini_generation_reserve=int(get("GEMINI_GENERATION_RESERVE", "40")),
+            gemini_max_attempts=int(get("GEMINI_MAX_ATTEMPTS", "2")),
+            github_models_token=SecretStr(get("GITHUB_MODELS_TOKEN")),
+            github_models_base_url=get("GITHUB_MODELS_BASE_URL", GITHUB_MODELS_BASE_URL),
+            github_models_models=_list(values.get("GITHUB_MODELS_MODELS"), DEFAULT_GITHUB_MODELS),
+            github_models_timeout_seconds=float(get("GITHUB_MODELS_TIMEOUT_SECONDS", "90")),
+            github_models_interactive_timeout_seconds=float(
+                get("GITHUB_MODELS_INTERACTIVE_TIMEOUT_SECONDS", "40")),
+            github_models_daily_request_budget=int(
+                get("GITHUB_MODELS_DAILY_REQUEST_BUDGET", "40")),
+            github_models_generation_reserve=int(get("GITHUB_MODELS_GENERATION_RESERVE", "10")),
+            github_models_max_attempts=int(get("GITHUB_MODELS_MAX_ATTEMPTS", "2")),
             database_path=Path(get("DATABASE_PATH", str(Path("data") / "learner_memory.sqlite3"))),
             audio_cache_dir=Path(get("AUDIO_CACHE_DIR", str(Path("data") / "audio"))),
             backup_dir=Path(get("BACKUP_DIR", str(Path("data") / "backups"))),
