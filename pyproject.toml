@@ -26,7 +26,8 @@ build-backend = "hatchling.build"
 deutsch-lehrer = "deutsch_lehrer.cli:main"
 deutsch-lehrer-bot = "deutsch_lehrer.bot_main:main"
 deutsch-lehrer-legacy-bot = "deutsch_lehrer.main:main"
-deutsch-lehrer-api = "deutsch_lehrer.api.main:main"
+deutsch-lehrer-api = "deutsch_lehrer.miniapp.main:main"
+deutsch-lehrer-legacy-api = "deutsch_lehrer.api.main:main"
 
 [dependency-groups]
 dev = [

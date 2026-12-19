@@ -95,6 +95,16 @@ class AppSettings(BaseModel):
     github_models_generation_reserve: int = Field(default=10, ge=0)
     github_models_max_attempts: int = Field(default=2, ge=1, le=5)
 
+    # Mini App API (FastAPI behind Caddy) and the bot's menu button
+    miniapp_url: str = ""
+    miniapp_origin: str = ""
+    miniapp_dev_mode: bool = False
+    miniapp_init_data_max_age_seconds: int = Field(default=86400, ge=60, le=7 * 86400)
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_rate_limit_per_minute: int = Field(default=180, ge=10)
+    api_ai_rate_limit_per_minute: int = Field(default=12, ge=1)
+
     database_path: Path = Path("data") / "learner_memory.sqlite3"
     audio_cache_dir: Path = Path("data") / "audio"
     backup_dir: Path = Path("data") / "backups"
@@ -112,6 +122,33 @@ class AppSettings(BaseModel):
         v = v.strip().rstrip("/")
         if not v.startswith("https://"):
             msg = "LLM base URLs must be https:// URLs"
+            raise ValueError(msg)
+        return v
+
+    @field_validator("miniapp_url")
+    @classmethod
+    def _miniapp_url(cls, v: str) -> str:
+        v = v.strip()
+        if v and not v.startswith("https://"):
+            msg = "TELEGRAM_MINI_APP_URL must be an https:// URL (Telegram requires it)"
+            raise ValueError(msg)
+        return v
+
+    @field_validator("miniapp_origin")
+    @classmethod
+    def _origin(cls, v: str) -> str:
+        from urllib.parse import urlsplit
+
+        v = v.strip().rstrip("/")
+        if not v:
+            return v
+        parts = urlsplit(v)
+        if parts.scheme not in {"https", "http"} or not parts.hostname or parts.path or \
+                parts.query or parts.username:
+            msg = "MINIAPP_ORIGIN must be an exact origin like https://user.github.io"
+            raise ValueError(msg)
+        if parts.scheme == "http" and parts.hostname not in {"localhost", "127.0.0.1"}:
+            msg = "MINIAPP_ORIGIN must use https (http only for localhost)"
             raise ValueError(msg)
         return v
 
@@ -277,6 +314,37 @@ class AppSettings(BaseModel):
             msg = "TELEGRAM_ALLOWED_USER_ID must be a positive integer"
             raise SettingsError(msg)
 
+    def api_is_loopback(self) -> bool:
+        from ipaddress import ip_address
+
+        host = self.api_host.strip().lower()
+        if host == "localhost":
+            return True
+        try:
+            return ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    def check_api(self) -> None:
+        """Dev mode (mocked initData) can never run where anyone else could reach it."""
+        if self.telegram_allowed_user_id <= 0:
+            msg = "TELEGRAM_ALLOWED_USER_ID must be a positive integer"
+            raise SettingsError(msg)
+        if self.miniapp_dev_mode:
+            if not self.api_is_loopback():
+                msg = (f"MINIAPP_DEV_MODE=true refuses to run on the non-loopback address "
+                       f"{self.api_host!r}; dev mode is only for 127.0.0.1")
+                raise SettingsError(msg)
+            from urllib.parse import urlsplit
+
+            if self.miniapp_origin and urlsplit(self.miniapp_origin).hostname not in {
+                    "localhost", "127.0.0.1"}:
+                msg = "MINIAPP_DEV_MODE=true cannot be combined with a public MINIAPP_ORIGIN"
+                raise SettingsError(msg)
+        elif not self.telegram_bot_token.get_secret_value():
+            msg = "TELEGRAM_BOT_TOKEN is needed to validate Telegram initData"
+            raise SettingsError(msg)
+
     def check_budget(self) -> None:
         if self.llm_generation_reserve > self.llm_daily_request_budget:
             msg = "LLM_GENERATION_RESERVE cannot exceed LLM_DAILY_REQUEST_BUDGET"
@@ -380,6 +448,15 @@ def load_settings(
                 get("GITHUB_MODELS_DAILY_REQUEST_BUDGET", "40")),
             github_models_generation_reserve=int(get("GITHUB_MODELS_GENERATION_RESERVE", "10")),
             github_models_max_attempts=int(get("GITHUB_MODELS_MAX_ATTEMPTS", "2")),
+            miniapp_url=get("TELEGRAM_MINI_APP_URL"),
+            miniapp_origin=get("MINIAPP_ORIGIN"),
+            miniapp_dev_mode=_bool(values.get("MINIAPP_DEV_MODE"), False),
+            miniapp_init_data_max_age_seconds=int(
+                get("MINIAPP_INIT_DATA_MAX_AGE_SECONDS", "86400")),
+            api_host=get("API_HOST", "127.0.0.1"),
+            api_port=int(get("API_PORT", "8000")),
+            api_rate_limit_per_minute=int(get("API_RATE_LIMIT_PER_MINUTE", "180")),
+            api_ai_rate_limit_per_minute=int(get("API_AI_RATE_LIMIT_PER_MINUTE", "12")),
             database_path=Path(get("DATABASE_PATH", str(Path("data") / "learner_memory.sqlite3"))),
             audio_cache_dir=Path(get("AUDIO_CACHE_DIR", str(Path("data") / "audio"))),
             backup_dir=Path(get("BACKUP_DIR", str(Path("data") / "backups"))),

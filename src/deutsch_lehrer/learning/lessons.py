@@ -333,6 +333,7 @@ class LessonService:
             if "connector" in ref:
                 c = CONNECTORS[ref["connector"]]
                 return {"id": item["id"], "kind": "intro", "type": "intro_connector",
+                        "connector_index": ref["connector"],
                         "connector": {"word": c.word, "meaning": c.meaning, "kind": c.kind,
                                       "note": c.note, "example": c.example,
                                       "translation": c.translation},

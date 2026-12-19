@@ -348,6 +348,10 @@ class Database:
                     "CREATE TABLE IF NOT EXISTS app_schema_migrations ("
                     "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
                 )
+                # The bot and the API may start together: the other one may have won.
+                if conn.execute("SELECT 1 FROM app_schema_migrations WHERE version=?",
+                                (target,)).fetchone():
+                    continue
                 for statement in statements:
                     conn.execute(statement)
                 conn.execute(

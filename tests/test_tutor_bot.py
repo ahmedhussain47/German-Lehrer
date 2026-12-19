@@ -326,3 +326,18 @@ async def test_empty_reserve_is_reported_once_per_day(env):
     await bot.job_tick(env.ctx)
     notices = [t for t, _ in env.bot.sent if "kein neues Wort vorbereitet" in t]
     assert len(notices) == 1
+
+
+# ---- Phase 2: Mini App entry ---------------------------------------------------------------
+
+
+async def test_app_command_opens_mini_app(env):
+    await bot.cmd_app(make_update(text="/app"), env.ctx)
+    assert "nicht eingerichtet" in last_text(env)
+    env.rt.settings = env.rt.settings.model_copy(
+        update={"miniapp_url": "https://learner.github.io/Deutsch-Lehrer/"})
+    await bot.cmd_app(make_update(text="/app"), env.ctx)
+    markup = env.bot.sent[-1][1]["reply_markup"]
+    button = markup.inline_keyboard[0][0]
+    assert button.web_app.url == "https://learner.github.io/Deutsch-Lehrer/"
+    assert ("app", "Lern-App öffnen") in bot.COMMANDS

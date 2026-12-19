@@ -8,7 +8,15 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta
 
-from telegram import BotCommand, Message, Update
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    Message,
+    Update,
+    WebAppInfo,
+)
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest, Conflict, TelegramError
 from telegram.ext import (
@@ -42,6 +50,7 @@ HTML = ParseMode.HTML
 
 COMMANDS = [
     ("start", "Hauptmenü"),
+    ("app", "Lern-App öffnen"),
     ("learn", "Passende Übung"),
     ("review", "Fällige Wiederholungen"),
     ("today", "Heutige Wörter"),
@@ -168,6 +177,19 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _reply(update, context, views.HELP_TEXT, views.back())
+
+
+async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    rt = _rt(context)
+    url = rt.settings.miniapp_url
+    if not url:
+        await _reply(update, context, "📱 Die Lern-App ist noch nicht eingerichtet "
+                     "(TELEGRAM_MINI_APP_URL fehlt).", views.back())
+        return
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("📱 Lern-App öffnen",
+                                                           web_app=WebAppInfo(url))]])
+    await _reply(update, context, "📱 Lektionen, Karteikarten und Statistik – "
+                 "alles mit deinem Fortschritt aus dem Bot.", keyboard)
 
 
 async def cmd_learn(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -857,7 +879,7 @@ def build_application(rt: Runtime, token: str, *, send_setup_test: bool = True) 
 
     application.add_handler(TypeHandler(Update, authorize), group=-1)
     handlers = {
-        "start": cmd_start, "help": cmd_help, "learn": cmd_learn, "review": cmd_review,
+        "start": cmd_start, "help": cmd_help, "app": cmd_app, "learn": cmd_learn, "review": cmd_review,
         "today": cmd_today, "progress": cmd_progress, "settings": cmd_settings,
         "pause": cmd_pause, "resume": cmd_resume,
     }
@@ -879,6 +901,14 @@ async def _post_init(application: Application, send_setup_test: bool) -> None:
     if recovered:
         logger.warning("%d notification(s) were mid-send at shutdown; marked uncertain", recovered)
     await application.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS])
+    if rt.settings.miniapp_url:
+        try:
+            await application.bot.set_chat_menu_button(
+                chat_id=_chat_id(rt),
+                menu_button=MenuButtonWebApp("Lernen", WebAppInfo(rt.settings.miniapp_url)),
+            )
+        except TelegramError as exc:
+            logger.warning("Could not set the Mini App menu button: %s", exc)
     me = await application.bot.get_me()
     logger.info("Bot @%s ready; reserve %d; budget %s", me.username, rt.repo.reserve_count(),
                 rt.budget.summary()["used"])

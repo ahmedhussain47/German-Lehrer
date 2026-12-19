@@ -340,6 +340,7 @@ def budget_exhausted_text(tz_name: str) -> str:
 HELP_TEXT = """🇩🇪 <b>Deutsch-Lehrer</b> – dein B2-Tutor
 
 /start – Hauptmenü
+/app – Lern-App (Lektionen, Karteikarten)
 /learn – passende Übung
 /review – fällige Wiederholungen
 /today – heutige Wörter
