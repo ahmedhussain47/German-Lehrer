@@ -26,6 +26,8 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("migrate", help="back up and migrate the database")
     imp = sub.add_parser("import-gva", help="import German-Vocab-App vocabulary.db")
     imp.add_argument("path", type=Path)
+    words = sub.add_parser("import-words", help="import a JSON word list as already-seen words")
+    words.add_argument("path", type=Path)
     sub.add_parser("check-models", help="send one tiny prompt per model (uses budget)")
     refill = sub.add_parser("refill", help="generate vocabulary into the reserve")
     refill.add_argument("--batches", type=int, default=1)
@@ -90,6 +92,14 @@ async def _admin(settings, command: str, args: argparse.Namespace) -> None:
     try:
         if command == "migrate":
             print(f"Tutor schema version: {rt.db.schema_version()}")
+        elif command == "import-words":
+            from deutsch_lehrer.vocab.importer import import_word_list
+
+            rt.db.backup("pre_word_list_import")
+            wl = import_word_list(rt.repo, args.path)
+            print(json.dumps({"added": wl.added, "already_known": wl.existing,
+                              "starred": wl.saved, "invalid": wl.invalid},
+                             ensure_ascii=False, indent=2))
         elif command == "import-gva":
             from deutsch_lehrer.vocab.importer import import_german_vocab_app
 

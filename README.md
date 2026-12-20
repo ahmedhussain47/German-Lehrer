@@ -146,7 +146,10 @@ uv run ruff check .
 ```
 
 Other commands: `status` (reserve, deliveries, budget), `refill --batches N`,
-`backup`, `import-gva PATH`.
+`backup`, `import-gva PATH`, and `import-words FILE.json` for your own word lists
+(JSON array of vocabulary items, each needing an example sentence and translation; `"saved": true` stars a word). Imported
+words count as already seen: they go straight into flashcards, lessons and practice and are never sent again as new words.
+Keep personal lists in `data/imports/` (git-ignored).
 
 Only one process may poll a bot. A lock file in `data/` makes a second local
 instance exit with code 3. Across machines, Telegram itself returns

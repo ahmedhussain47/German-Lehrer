@@ -184,3 +184,32 @@ def test_settings_persist_and_validate(db):
     with pytest.raises(ValueError):
         repo.update_setting("start_time", "18:00")  # after end time
     assert repo.settings().timezone == "Asia/Karachi"
+
+
+def test_word_list_import_adds_seen_words_stars_and_is_idempotent(repo, tmp_path):
+    import json
+
+    from deutsch_lehrer.vocab.importer import import_word_list
+
+    reserve_id = add_word(repo, "die Nachhaltigkeit", delivered=False)
+    entries = [
+        {**make_item("gewährleisten", category="verb", meaning="to ensure"), "saved": True},
+        {**make_item("die Nachhaltigkeit")},  # already in the reserve
+        {"german": "Haus", "category": "noun", "meaning": "house", "example": "x",
+         "translation": "y"},  # invalid
+    ]
+    path = tmp_path / "words.json"
+    path.write_text(json.dumps(entries), encoding="utf-8")
+
+    first = import_word_list(repo, path)
+    assert (first.added, first.existing, first.saved, len(first.invalid)) == (1, 1, 1, 1)
+    assert repo.vocab(reserve_id).status == "delivered"
+    assert [v.german for v in repo.saved_words()] == ["gewährleisten"]
+
+    second = import_word_list(repo, path)
+    assert (second.added, second.existing, second.saved) == (0, 2, 0)
+    assert len(repo.saved_words()) == 1
+
+    # Never-practised words come first in flashcards and practice.
+    cards = {v.german for v, _p in repo.practice_candidates(limit=10)}
+    assert {"gewährleisten", "die Nachhaltigkeit"} <= cards

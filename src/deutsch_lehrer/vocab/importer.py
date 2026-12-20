@@ -143,3 +143,58 @@ def _log(repo: Repo, source_uid: str, vocab_id: int | None, outcome: str) -> Non
             "VALUES (?,?,?,?,?)",
             (SOURCE, source_uid, vocab_id, outcome, iso(utcnow())),
         )
+
+
+# ---- personal word lists ------------------------------------------------------------------
+WORDLIST_SOURCE = "word-list"
+
+
+@dataclass
+class WordListReport:
+    added: int = 0
+    existing: int = 0
+    saved: int = 0
+    invalid: list[tuple[str, str]] = field(default_factory=list)
+
+
+def import_word_list(repo: Repo, path: Path) -> WordListReport:
+    """Import words the learner already met elsewhere (JSON list of vocabulary items).
+
+    Each word becomes 'delivered' (seen, never sent again as a new word), so it shows up
+    in flashcards, lessons and practice at stage A. A word that already exists is not
+    duplicated; a reserve copy is marked as seen. ``"saved": true`` stars the word.
+    Running the import again changes nothing.
+    """
+    import json
+
+    entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        msg = "word list must be a JSON array of objects"
+        raise TypeError(msg)
+    report = WordListReport()
+    for entry in entries:
+        data = dict(entry)
+        star = bool(data.pop("saved", False))
+        try:
+            item = VocabularyItem.model_validate(data)
+        except ValidationError as exc:
+            report.invalid.append((str(entry.get("german")), exc.errors()[0]["msg"]))
+            continue
+        existing = repo.find_duplicate(item.lemma, str(item.category), item.meaning)
+        if existing:
+            report.existing += 1
+            vocab_id = existing.id
+            if existing.status == "reserve":
+                repo.mark_delivered(vocab_id, utcnow())
+                repo.record_exposure(vocab_id, "word_list")
+        else:
+            vocab_id = repo.add_vocab(item, source=WORDLIST_SOURCE, status="delivered",
+                                      delivered_at=utcnow())
+            repo.record_exposure(vocab_id, "word_list")
+            report.added += 1
+        if star and not any(v.id == vocab_id for v in repo.saved_words()):
+            repo.toggle_saved(vocab_id)
+            report.saved += 1
+    logger.info("Word list import: %d added, %d already known, %d starred, %d invalid",
+                report.added, report.existing, report.saved, len(report.invalid))
+    return report
