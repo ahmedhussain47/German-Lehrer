@@ -179,28 +179,37 @@ that German-Vocab-App has delivered since the last run, so nothing is repeated.
 
 ## Running everything on your Windows PC (no VM)
 
-The PC must stay on and awake. Caddy serves the Lernwerk page and the API at one
-DuckDNS address, so GitHub Pages is not needed. Only Caddy is reachable from
-outside; the bot and API stay on 127.0.0.1.
+The PC must stay on and awake. `deploy\windows\run-all.ps1` runs the bot, the
+Mini App API (127.0.0.1:8000) and Caddy (serving the built page and `/api`), and
+restarts whatever crashes. Logs go to `data\logs\`; the current Mini App address
+is in `data\logs\supervisor.log` and `data\run\miniapp-url.txt`.
 
-1. **DuckDNS:** create a name at duckdns.org and add to `.env`:
-   `DUCKDNS_DOMAIN=<name>` and `DUCKDNS_TOKEN=<token>`.
-2. **Router:** give this PC a fixed LAN address (DHCP reservation) and forward
-   TCP 80 and 443 to it. Nothing else.
-3. **Caddy and firewall:** `winget install CaddyServer.Caddy`, then once in an
-   Administrator PowerShell: `deploy\windows\open-firewall.ps1` (allows 80/443 for
-   caddy.exe only).
-4. **Build the page:** `cd frontend; npm run build` (again after frontend changes).
-5. **Start:** `powershell -ExecutionPolicy Bypass -File deploy\windows\run-all.ps1`.
-   It sets the Mini App URL and origin from the DuckDNS name, keeps the bot, API
-   and Caddy running, and refreshes DuckDNS every 5 minutes. Autostart at logon:
-   `deploy\windows\install-autostart.ps1`. Stop: `deploy\windows\stop-all.ps1`.
-   Logs: `data\logs\`.
-6. **BotFather** (optional, adds "Open App" on the bot profile): Configure Mini
-   App → `https://<name>.duckdns.org/`.
+**Default: Cloudflare quick tunnel** (no router access needed, no open ports).
+The user lifted the "no tunnels" rule for the Mini App only.
 
-Test from your phone on mobile data. Many home routers cannot reach their own
-public address from inside the LAN.
+```powershell
+winget install CaddyServer.Caddy Cloudflare.cloudflared
+cd frontend; npm run build; cd ..                # again after frontend changes
+powershell -ExecutionPolicy Bypass -File deploy\windows\run-all.ps1
+deploy\windows\install-autostart.ps1              # optional: start at logon
+deploy\windows\stop-all.ps1                       # stop everything
+```
+
+- The `https://<words>.trycloudflare.com` address changes every time the tunnel
+  restarts. The supervisor then restarts the API and bot with the new address, and
+  the bot updates its "Lernen" menu button, so `/app` and the button keep working.
+  A link set in BotFather would go stale, so don't set one in this mode.
+- Every 5 minutes it checks `/api/health` through the tunnel and reconnects after
+  three failures.
+- Cloudflare terminates HTTPS and can see the traffic. Quick tunnels are free but
+  come with no uptime guarantee. Access is still limited to your Telegram account
+  by the signed `initData`.
+
+**Alternative: DuckDNS + router port forwarding** (`run-all.ps1 -Mode duckdns`).
+Put `DUCKDNS_DOMAIN` and `DUCKDNS_TOKEN` in `.env`, forward TCP 80/443 to this PC,
+and run `deploy\windows\open-firewall.ps1` once as Administrator. Caddy then gets
+a Let's Encrypt certificate for `<name>.duckdns.org`. That address never changes,
+so you can also set it in BotFather.
 
 ## Deployment on a free VM
 

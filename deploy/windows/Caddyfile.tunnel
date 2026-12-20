@@ -1,0 +1,46 @@
+# Caddy behind a Cloudflare quick tunnel: plain HTTP on 127.0.0.1:8088 only.
+# Cloudflare terminates HTTPS; nothing on this PC listens on the network.
+# run-all.ps1 -Mode tunnel sets DL_FRONTEND and DL_LOGS.
+{
+	auto_https off
+	admin localhost:2019
+}
+
+:8088 {
+	bind 127.0.0.1
+	encode zstd gzip
+
+	request_body {
+		max_size 64KB
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Telegram shows the page in a webview or iframe, so no X-Frame-Options.
+	handle {
+		root * "{$DL_FRONTEND}"
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output file "{$DL_LOGS}/caddy-access.log" {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+}
