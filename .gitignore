@@ -48,3 +48,6 @@ logs/
 # Frontend dependencies and build output (rebuild with npm ci && npm run build)
 node_modules/
 /src/deutsch_lehrer/api/static/
+
+# Mini App static build (published by the GitHub Pages workflow)
+/frontend/dist/
