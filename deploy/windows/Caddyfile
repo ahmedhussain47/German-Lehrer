@@ -1,0 +1,43 @@
+# Caddy on the Windows PC: serves the Lernwerk page and proxies /api to the API on
+# 127.0.0.1. run-all.ps1 sets MINIAPP_DOMAIN, DL_FRONTEND and DL_LOGS.
+# Certificates come from Let's Encrypt through port 80 (forwarded by the router).
+
+{$MINIAPP_DOMAIN} {
+	encode zstd gzip
+
+	request_body {
+		max_size 64KB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# The built frontend (npm run build). Telegram shows it in a webview or
+	# iframe, so no X-Frame-Options here.
+	handle {
+		root * "{$DL_FRONTEND}"
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output file "{$DL_LOGS}/caddy-access.log" {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+}

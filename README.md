@@ -177,6 +177,31 @@ that German-Vocab-App has delivered since the last run, so nothing is repeated.
   or Telegram `initData`, and HTTP client request logs are silenced.
 - `.env`, databases, backups, logs and caches are git-ignored.
 
+## Running everything on your Windows PC (no VM)
+
+The PC must stay on and awake. Caddy serves the Lernwerk page and the API at one
+DuckDNS address, so GitHub Pages is not needed. Only Caddy is reachable from
+outside; the bot and API stay on 127.0.0.1.
+
+1. **DuckDNS:** create a name at duckdns.org and add to `.env`:
+   `DUCKDNS_DOMAIN=<name>` and `DUCKDNS_TOKEN=<token>`.
+2. **Router:** give this PC a fixed LAN address (DHCP reservation) and forward
+   TCP 80 and 443 to it. Nothing else.
+3. **Caddy and firewall:** `winget install CaddyServer.Caddy`, then once in an
+   Administrator PowerShell: `deploy\windows\open-firewall.ps1` (allows 80/443 for
+   caddy.exe only).
+4. **Build the page:** `cd frontend; npm run build` (again after frontend changes).
+5. **Start:** `powershell -ExecutionPolicy Bypass -File deploy\windows\run-all.ps1`.
+   It sets the Mini App URL and origin from the DuckDNS name, keeps the bot, API
+   and Caddy running, and refreshes DuckDNS every 5 minutes. Autostart at logon:
+   `deploy\windows\install-autostart.ps1`. Stop: `deploy\windows\stop-all.ps1`.
+   Logs: `data\logs\`.
+6. **BotFather** (optional, adds "Open App" on the bot profile): Configure Mini
+   App → `https://<name>.duckdns.org/`.
+
+Test from your phone on mobile data. Many home routers cannot reach their own
+public address from inside the LAN.
+
 ## Deployment on a free VM
 
 Any Ubuntu 22.04/24.04 or Debian 12 VM works, x86_64 or ARM64. Examples: Oracle
