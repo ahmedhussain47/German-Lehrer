@@ -1,0 +1,67 @@
+# Builds the Lernwerk Mini App (frontend/) and publishes it on GitHub Pages.
+# Setup once (repository Settings):
+#   Pages  -> Build and deployment -> Source: "GitHub Actions"
+#   Secrets and variables -> Actions -> Variables -> MINIAPP_API_URL
+#            = https://<name>.duckdns.org   (the Caddy address, no trailing slash)
+# The bundle contains only that public URL. No tokens or keys are used or needed:
+# the API checks Telegram's signed initData on every request.
+name: Mini App to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["frontend/**", "tests/fixtures/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - name: Build
+        env:
+          VITE_API_BASE_URL: ${{ vars.MINIAPP_API_URL }}
+        run: |
+          if [[ "$VITE_API_BASE_URL" != https://* ]]; then
+            echo "::error::Set the repository variable MINIAPP_API_URL to your https:// API address"
+            exit 1
+          fi
+          npm run build
+      - name: Check the bundle for secrets
+        run: |
+          if grep -rEq 'sk-or-|github_pat_|AIza[0-9A-Za-z_-]{20}|[0-9]{8,10}:[A-Za-z0-9_-]{35}' dist; then
+            echo "::error::Something that looks like a key ended up in the bundle"
+            exit 1
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -11,7 +11,9 @@ _PATTERNS = (
     re.compile(r"(?i)(api\.telegram\.org/(?:file/)?bot)[^/\s\"']+"),
     re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"),  # Telegram bot token
     re.compile(r"\bsk-or-[A-Za-z0-9_-]{10,}\b"),  # OpenRouter key
-    re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?bearer\s+)[^\s\"']+"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),  # Google AI Studio (Gemini) key
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),  # GitHub fine-grained token
+    re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?(?:bearer|tma)\s+)[^\s\"']+"),
 )
 
 

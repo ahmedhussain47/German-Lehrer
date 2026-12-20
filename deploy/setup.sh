@@ -2,10 +2,13 @@
 # One-time / repeatable VM setup for Ubuntu or Debian (x86_64 or ARM64).
 # Run from the project directory after copying or cloning it to /opt/deutsch-lehrer:
 #   sudo bash /opt/deutsch-lehrer/deploy/setup.sh
+# With the Mini App API (Caddy + HTTPS + DuckDNS + ufw), pass your DuckDNS name:
+#   sudo MINIAPP_DOMAIN=lernwerk.duckdns.org bash /opt/deutsch-lehrer/deploy/setup.sh
 set -euo pipefail
 
 APP_DIR=/opt/deutsch-lehrer
 APP_USER=deutsch
+MINIAPP_DOMAIN="${MINIAPP_DOMAIN:-}"
 
 if [[ $EUID -ne 0 ]]; then
   echo "Run with sudo." >&2
@@ -45,7 +48,7 @@ if [[ -f "$APP_DIR/.env" ]]; then
 else
   echo "!! $APP_DIR/.env is missing: copy it over SSH before starting (see README)."
 fi
-chmod 755 "$APP_DIR/deploy/backup.sh"
+chmod 755 "$APP_DIR/deploy/backup.sh" "$APP_DIR/deploy/duckdns-update.sh"
 
 echo "==> Python and dependencies (Python is installed inside $APP_DIR)"
 sudo -u "$APP_USER" env \
@@ -67,6 +70,53 @@ systemctl daemon-reload
 systemctl enable deutsch-lehrer.service deutsch-lehrer-backup.timer
 systemctl start deutsch-lehrer-backup.timer
 
+if [[ -n "$MINIAPP_DOMAIN" ]]; then
+  if [[ ! "$MINIAPP_DOMAIN" =~ ^[a-z0-9-]+\.duckdns\.org$ ]]; then
+    echo "MINIAPP_DOMAIN must look like name.duckdns.org" >&2
+    exit 1
+  fi
+
+  echo "==> Firewall (ufw): SSH, 80 and 443 only"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ufw
+  ufw default deny incoming
+  ufw default allow outgoing
+  ufw allow OpenSSH
+  # Keep a non-standard SSH port open too, so enabling ufw never locks you out.
+  ssh_port=$(echo "${SSH_CONNECTION:-}" | awk '{print $4}')
+  if [[ -n "$ssh_port" && "$ssh_port" != "22" ]]; then ufw allow "$ssh_port/tcp"; fi
+  ufw allow 80/tcp
+  ufw allow 443/tcp
+  ufw --force enable
+
+  echo "==> DuckDNS updater"
+  mkdir -p /etc/deutsch-lehrer
+  chmod 700 /etc/deutsch-lehrer
+  if [[ ! -f /etc/deutsch-lehrer/duckdns.conf ]]; then
+    printf 'DUCKDNS_DOMAIN=%s\nDUCKDNS_TOKEN=\n' "${MINIAPP_DOMAIN%.duckdns.org}" \
+      > /etc/deutsch-lehrer/duckdns.conf
+    echo "!! Put your DuckDNS token into /etc/deutsch-lehrer/duckdns.conf (sudo nano ...)."
+  fi
+  chmod 600 /etc/deutsch-lehrer/duckdns.conf
+  install -m 644 "$APP_DIR/deploy/deutsch-lehrer-duckdns.service" /etc/systemd/system/
+  install -m 644 "$APP_DIR/deploy/deutsch-lehrer-duckdns.timer" /etc/systemd/system/
+
+  echo "==> Caddy (automatic HTTPS)"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends caddy
+  sed "s/__DOMAIN__/$MINIAPP_DOMAIN/" "$APP_DIR/deploy/Caddyfile" > /etc/caddy/Caddyfile
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+  echo "==> Mini App API (127.0.0.1:8000)"
+  install -m 644 "$APP_DIR/deploy/deutsch-lehrer-api.service" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now deutsch-lehrer-duckdns.timer
+  systemctl enable deutsch-lehrer-api.service caddy
+  systemctl restart caddy
+fi
+
 echo
 echo "Setup done. Start with:  sudo systemctl start deutsch-lehrer"
 echo "Logs:                    journalctl -u deutsch-lehrer -f"
+if [[ -n "$MINIAPP_DOMAIN" ]]; then
+  echo "Mini App API:            sudo systemctl start deutsch-lehrer-api"
+  echo "                         curl https://$MINIAPP_DOMAIN/api/health"
+fi

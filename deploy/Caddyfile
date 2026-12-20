@@ -1,0 +1,48 @@
+# Caddy in front of the Mini App API. setup.sh replaces __DOMAIN__ with your
+# DuckDNS name (for example lernwerk.duckdns.org) and installs this file as
+# /etc/caddy/Caddyfile. Caddy gets and renews the HTTPS certificate itself
+# (Let's Encrypt HTTP-01 challenge on port 80).
+#
+# Only /api/* is served. The frontend is static on GitHub Pages; the API
+# itself listens on 127.0.0.1:8000 and is never reachable directly.
+
+__DOMAIN__ {
+	encode zstd gzip
+
+	request_body {
+		max_size 64KB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle /api/* {
+		# Caddy sets X-Forwarded-For; the API trusts it only because the
+		# connection comes from loopback (used for per-client rate limits).
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output file /var/log/caddy/deutsch-lehrer.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		# Never log the Authorization header (it carries Telegram initData).
+		# Caddy already redacts it by default; this keeps it out even if
+		# log_credentials is ever switched on.
+		format filter {
+			fields {
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+			}
+		}
+	}
+}

@@ -4,6 +4,11 @@ Moved from the README in Phase 1. The Mini App is out of scope for Phase 1; its
 implementation (schema v5-v7 migrations) is not in the working tree, although the
 live database was already migrated to v7 by it.
 
+> **Outdated since Phase 2.** `frontend/` is now the Lernwerk Mini App, which talks to
+> the new API (`deutsch-lehrer-api`, `src/deutsch_lehrer/miniapp/`); see the README.
+> The old API below runs only as `deutsch-lehrer-legacy-api`, and the old frontend it
+> served has been removed. This page is kept for history.
+
 ## Telegram Mini App
 
 The React/TypeScript Mini App is in `frontend/`. It uses the authenticated

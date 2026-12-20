@@ -263,3 +263,15 @@ async def test_invalid_output_falls_back(app_settings, db):
     chain, _ = chain_for(all_settings(app_settings), db, gemini, github)
     result = await ask(chain)
     assert result.provider == "github" and result.value == "valid"
+
+
+def test_logs_redact_gemini_github_keys_and_init_data():
+    from deutsch_lehrer.logsafe import redact
+
+    gemini = "AIza" + "x" * 35
+    pat = "github_pat_" + "A1b2" * 10
+    init = "query_id=abc&user=%7B%22id%22%3A1%7D&hash=deadbeef"
+    text = redact(f"key={gemini} token={pat} headers={{'authorization': 'tma {init}'}}")
+    assert gemini not in text
+    assert pat not in text
+    assert "hash=deadbeef" not in text

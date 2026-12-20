@@ -1,0 +1,12 @@
+[Unit]
+Description=Update the DuckDNS record for the Mini App API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/deutsch-lehrer/deploy/duckdns-update.sh
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
